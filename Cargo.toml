@@ -1,0 +1,19 @@
+[package]
+name = "voxrust"
+version = "0.1.0"
+edition = "2021"
+description = "Local, real-time voice conversion and virtual microphone host for Windows"
+license = "MIT"
+
+[dependencies]
+anyhow = "1"
+cpal = "0.15"
+ringbuf = "0.4"
+rubato = "0.16"
+tracing = "0.1"
+tracing-subscriber = "0.3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
