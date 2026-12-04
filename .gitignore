@@ -1,0 +1,5 @@
+/target
+*.wav
+*.onnx
+*.onnx.data
+.env
