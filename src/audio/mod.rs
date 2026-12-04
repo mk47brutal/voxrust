@@ -1,7 +1,8 @@
-//! Real-time audio pipeline.
-//!
-//! The audio callback should remain allocation-free and non-blocking.
-//! Model inference belongs on a worker thread; the callback exchanges
-//! fixed-size PCM blocks through a lock-free ring buffer.
+//! Real-time audio input and transport.
 
+pub mod capture;
 pub mod pipeline;
+pub mod resampler;
+
+pub use capture::{start_default_capture, CaptureSession, InputDeviceInfo, BLOCK_SAMPLES};
+pub use resampler::MonoResampler;
