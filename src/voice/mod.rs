@@ -1,8 +1,12 @@
-//! Voice conversion abstraction.
+//! Voice conversion abstraction and worker pipeline.
 //!
-//! Model-specific code will implement this trait. Keeping inference behind
-//! an interface lets the audio engine remain independent of the model format.
+//! Model inference stays behind the VoiceConverter trait so the real-time
+//! audio engine does not depend on a particular model format.
 
 pub mod converter;
+pub mod model;
+pub mod worker;
 
-pub use converter::{VoiceConverter, VoiceProfile};
+pub use converter::{PassthroughConverter, VoiceConverter, VoiceProfile};
+pub use model::{discover_models, ModelInfo};
+pub use worker::ConversionWorker;
