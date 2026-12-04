@@ -10,7 +10,7 @@ pub trait VoiceConverter: Send {
     fn convert(&mut self, input: &[f32], output: &mut Vec<f32>) -> Result<()>;
 }
 
-/// Placeholder converter used while the real local inference backend is integrated.
+/// Safe fallback used when no compatible model is configured.
 pub struct PassthroughConverter;
 
 impl VoiceConverter for PassthroughConverter {
