@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use cpal::traits::DeviceTrait;
+use std::sync::mpsc;
 
 mod audio;
 mod voice;
@@ -17,19 +18,19 @@ fn main() -> Result<()> {
     let channels = session.config.channels;
     let sample_rate = session.config.sample_rate.0;
 
+    let (converted_tx, converted_rx) = mpsc::sync_channel(audio::pipeline::PIPELINE_CAPACITY);
+    let worker = voice::ConversionWorker::start(session.receiver, converted_tx);
+
     println!("VoxRust");
     println!("Input device: {name}");
     println!("Input format: {channels} channel(s), {sample_rate} Hz");
-    println!("Capture pipeline started. Press Ctrl+C to stop.");
+    println!("Local conversion worker: running");
+    println!("Press Ctrl+C to stop.");
 
-    loop {
-        match session.receiver.recv() {
-            Ok(block) => {
-                tracing::debug!("captured {} mono samples", block.len());
-            }
-            Err(_) => break,
-        }
+    while let Ok(block) = converted_rx.recv() {
+        tracing::debug!("converted {} mono samples", block.len());
     }
 
+    worker.join();
     Ok(())
 }
