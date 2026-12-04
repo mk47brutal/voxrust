@@ -1,0 +1,8 @@
+[package]
+name = "voxrust-app"
+version = "0.1.0"
+description = "VoxRust desktop application"
+edition = "2021"
+
+[dependencies]
+tauri = { version = "2", features = [] }
