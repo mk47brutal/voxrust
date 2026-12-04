@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VoxRust — Voice workspace</title>
+  <meta name="description" content="A focused control surface for local real-time voice processing.">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Primary navigation">
+      <div class="brand"><span class="brand-mark" aria-hidden="true">V</span><span>VoxRust</span></div>
+      <nav class="nav">
+        <a class="nav-item active" href="#overview">Overview</a>
+        <a class="nav-item" href="#audio">Audio</a>
+        <a class="nav-item" href="#models">Models</a>
+        <a class="nav-item" href="#settings">Settings</a>
+      </nav>
+      <div class="sidebar-footer"><span class="status-dot" aria-hidden="true"></span><span>Local processing</span></div>
+    </aside>
+    <main class="main">
+      <header class="topbar">
+        <div><p class="eyebrow">Workspace</p><h1>Overview</h1></div>
+        <button class="button button-primary" id="startButton" type="button">Start session</button>
+      </header>
+      <section class="content" id="overview">
+        <div class="intro"><h2>Voice processing</h2><p>Configure your input, choose a local model, and start a session. Audio stays on this machine.</p></div>
+        <div class="section-grid">
+          <section class="panel" id="audio">
+            <div class="panel-header"><div><p class="eyebrow">Input</p><h3>Microphone</h3></div><span class="badge">Ready</span></div>
+            <div class="field"><label for="device">Input device</label><select id="device"><option>Default microphone</option></select></div>
+            <div class="metric-row">
+              <div><span class="metric-label">Sample rate</span><strong>48 kHz</strong></div>
+              <div><span class="metric-label">Channels</span><strong>Mono</strong></div>
+              <div><span class="metric-label">Buffer</span><strong>10 ms</strong></div>
+            </div>
+          </section>
+          <section class="panel" id="models">
+            <div class="panel-header"><div><p class="eyebrow">Conversion</p><h3>Voice model</h3></div><span class="badge badge-muted">Local</span></div>
+            <div class="model-row"><div><strong>Passthrough</strong><p>Audio input without conversion.</p></div><span class="model-state">Active</span></div>
+            <div class="model-row"><div><strong>ONNX model</strong><p>Load a compatible local model when configured.</p></div><button class="button button-secondary" type="button">Choose</button></div>
+          </section>
+        </div>
+        <section class="panel session-panel">
+          <div class="panel-header"><div><p class="eyebrow">Session</p><h3 id="sessionTitle">Not running</h3></div><span class="status" id="sessionStatus">Idle</span></div>
+          <div class="session-line"><span class="line-track"><span class="line-progress" id="progress"></span></span><span class="latency" id="latency">— ms</span></div>
+          <div class="session-actions"><p id="sessionMessage">Start a session to begin processing audio.</p><button class="button button-secondary" id="stopButton" type="button" disabled>Stop</button></div>
+        </section>
+        <section class="privacy-note"><strong>Local by default.</strong><span>VoxRust is designed so microphone audio and voice profiles remain on your machine.</span></section>
+      </section>
+    </main>
+  </div>
+  <script src="app.js"></script>
+</body>
+</html>
