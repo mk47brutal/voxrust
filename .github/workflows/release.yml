@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ORT_VERSION: "1.22.0"
+
+jobs:
+  windows-installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # Ship ONNX Runtime next to VoxRust.exe so models work out of the box.
+      - name: Fetch ONNX Runtime
+        shell: pwsh
+        run: |
+          $name = "onnxruntime-win-x64-$env:ORT_VERSION"
+          Invoke-WebRequest "https://github.com/microsoft/onnxruntime/releases/download/v$env:ORT_VERSION/$name.zip" -OutFile ort.zip
+          Expand-Archive ort.zip -DestinationPath $env:RUNNER_TEMP
+          New-Item -ItemType Directory -Force src-tauri/onnxruntime | Out-Null
+          Copy-Item "$env:RUNNER_TEMP\$name\lib\onnxruntime.dll" src-tauri/onnxruntime/
+          Copy-Item "$env:RUNNER_TEMP\$name\LICENSE" src-tauri/onnxruntime/ONNXRUNTIME-LICENSE.txt
+
+      - name: Build and publish installer
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tagName: ${{ github.ref_name }}
+          releaseName: VoxRust ${{ github.ref_name }}
+          releaseBody: |
+            Windows installers for VoxRust (x64). Pick **one**:
+            - `VoxRust_*_x64-setup.exe` (NSIS, recommended)
+            - `VoxRust_*_x64_en-US.msi`
+
+            ONNX Runtime ${{ env.ORT_VERSION }} is included. To use the converted voice in Discord/OBS/games, install a virtual audio cable and select its `CABLE Input` as VoxRust's output.
+
+            The installer is not code-signed yet, so Windows SmartScreen may warn: choose **More info → Run anyway**.
+          releaseDraft: false
+          prerelease: false
+          args: --config src-tauri/tauri.release.conf.json

@@ -83,8 +83,24 @@ fn pick_model(app: tauri::AppHandle) -> Option<String> {
         .map(|p| p.display().to_string())
 }
 
+/// The ONNX Runtime library shipped with the installer, if present.
+fn bundled_onnx_runtime(app: &tauri::AppHandle) -> Option<PathBuf> {
+    let name = if cfg!(windows) { "onnxruntime.dll" } else { "libonnxruntime.so" };
+    let dir = app.path().resource_dir().ok()?;
+    [dir.join(name), dir.join("onnxruntime.dll")]
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
 #[tauri::command(async)]
-fn start_engine(state: State<'_, AppState>, config: EngineConfig) -> CmdResult<EngineInfo> {
+fn start_engine(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    mut config: EngineConfig,
+) -> CmdResult<EngineInfo> {
+    if config.onnx_runtime.is_none() && std::env::var_os("ORT_DYLIB_PATH").is_none() {
+        config.onnx_runtime = bundled_onnx_runtime(&app);
+    }
     let mut slot = state.engine.lock().map_err(|e| e.to_string())?;
     if let Some(old) = slot.take() {
         old.stop();
