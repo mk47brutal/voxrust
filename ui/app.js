@@ -11,7 +11,12 @@ const el = {
   title: $("sessionTitle"), status: $("sessionStatus"), message: $("sessionMessage"),
   level: $("level"), latency: $("latency"), inference: $("inference"), buffered: $("buffered"),
   dropped: $("dropped"), underruns: $("underruns"),
+  voiceGrid: $("voiceGrid"), voiceBadge: $("voiceBadge"), pitch: $("pitch"), pitchValue: $("pitchValue"),
+  pitchReset: $("pitchReset"),
 };
+
+let voices = [];
+let currentPreset = "natural";
 
 const SETTINGS_KEY = "voxrust.settings";
 let devices = { inputs: [], outputs: [] };
@@ -25,6 +30,7 @@ function saveSettings() {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({
       input: el.input.value, output: el.output.value, model: el.model.value,
       modelRate: el.modelRate.value, modelOutRate: el.modelOutRate.value, chunkMs: el.chunkMs.value,
+      voice: currentPreset, pitch: el.pitch.value,
     }));
   } catch { /* storage unavailable */ }
 }
@@ -72,8 +78,56 @@ function showModel() {
   el.modelSettings.hidden = !usingModel;
 }
 
+function voiceSettings() {
+  return { preset: currentPreset, pitchSemitones: Number(el.pitch.value) || 0 };
+}
+
+function renderVoices() {
+  el.voiceGrid.replaceChildren(...voices.map((v) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "voice-card";
+    b.setAttribute("role", "radio");
+    b.dataset.id = v.id;
+    const name = document.createElement("strong");
+    name.textContent = v.label;
+    const desc = document.createElement("span");
+    desc.textContent = v.description;
+    b.append(name, desc);
+    b.addEventListener("click", () => selectVoice(v.id));
+    return b;
+  }));
+  showVoice();
+}
+
+function showVoice() {
+  for (const b of el.voiceGrid.children) {
+    const on = b.dataset.id === currentPreset;
+    b.classList.toggle("selected", on);
+    b.setAttribute("aria-checked", String(on));
+  }
+  const label = voices.find((v) => v.id === currentPreset)?.label ?? "Natural";
+  const p = Number(el.pitch.value);
+  el.pitchValue.textContent = `${p > 0 ? "+" : ""}${p} st`;
+  el.voiceBadge.textContent = p ? `${label} ${p > 0 ? "+" : ""}${p}` : label;
+}
+
+// Push the voice to a running session; harmless when stopped.
+let voiceTimer = null;
+function applyVoice() {
+  showVoice();
+  saveSettings();
+  clearTimeout(voiceTimer);
+  voiceTimer = setTimeout(() => invoke("set_voice", { voice: voiceSettings() }).catch((e) => showError(String(e))), 60);
+}
+
+function selectVoice(id) {
+  currentPreset = id;
+  applyVoice();
+}
+
 function buildConfig() {
-  const config = { inputDevice: el.input.value || null, outputDevice: el.output.value || null, model: null };
+  const config = { inputDevice: el.input.value || null, outputDevice: el.output.value || null, model: null, voice: voiceSettings() };
   if (el.model.value) {
     config.model = {
       path: el.model.value,
@@ -165,6 +219,10 @@ async function init() {
   if (saved.modelRate) el.modelRate.value = saved.modelRate;
   if (saved.modelOutRate) el.modelOutRate.value = saved.modelOutRate;
   if (saved.chunkMs) el.chunkMs.value = saved.chunkMs;
+  if (saved.voice) currentPreset = saved.voice;
+  if (saved.pitch) el.pitch.value = saved.pitch;
+  el.pitch.addEventListener("input", applyVoice);
+  el.pitchReset.addEventListener("click", () => { el.pitch.value = "0"; applyVoice(); });
 
   el.start.addEventListener("click", start);
   el.stop.addEventListener("click", stop);
@@ -176,9 +234,16 @@ async function init() {
   for (const i of [el.modelRate, el.modelOutRate, el.chunkMs]) i.addEventListener("change", saveSettings);
 
   try {
+    voices = await invoke("list_voices");
+    if (!voices.some((v) => v.id === currentPreset)) currentPreset = "natural";
+    renderVoices();
     await Promise.all([refreshDevices(), refreshModels()]);
     const s = await invoke("engine_status");
-    if (s.running) { setRunning(true, s.info); pollTimer = setInterval(poll, 150); }
+    if (s.running) {
+      if (s.voice) { currentPreset = s.voice.preset; el.pitch.value = s.voice.pitchSemitones; showVoice(); }
+      setRunning(true, s.info);
+      pollTimer = setInterval(poll, 150);
+    }
   } catch (e) {
     showError(String(e));
   }

@@ -7,7 +7,7 @@ use tauri::{Manager, State};
 use tauri_plugin_dialog::DialogExt;
 use voxrust::{
     audio::{self, DeviceInfo},
-    voice::{self, ModelInfo},
+    voice::{self, ModelInfo, VoiceInfo, VoiceSettings},
     Engine, EngineConfig, EngineInfo, EngineStatus,
 };
 
@@ -85,7 +85,11 @@ fn pick_model(app: tauri::AppHandle) -> Option<String> {
 
 /// The ONNX Runtime library shipped with the installer, if present.
 fn bundled_onnx_runtime(app: &tauri::AppHandle) -> Option<PathBuf> {
-    let name = if cfg!(windows) { "onnxruntime.dll" } else { "libonnxruntime.so" };
+    let name = if cfg!(windows) {
+        "onnxruntime.dll"
+    } else {
+        "libonnxruntime.so"
+    };
     let dir = app.path().resource_dir().ok()?;
     [dir.join(name), dir.join("onnxruntime.dll")]
         .into_iter()
@@ -121,6 +125,22 @@ fn stop_engine(state: State<'_, AppState>) -> CmdResult<()> {
 }
 
 #[tauri::command]
+fn list_voices() -> Vec<VoiceInfo> {
+    voice::list_voices()
+}
+
+/// Changes the built-in voice of the running session (no-op when stopped;
+/// the UI passes the voice again with `start_engine`).
+#[tauri::command]
+fn set_voice(state: State<'_, AppState>, voice: Option<VoiceSettings>) -> CmdResult<()> {
+    let slot = state.engine.lock().map_err(|e| e.to_string())?;
+    if let Some(engine) = slot.as_ref() {
+        engine.set_voice(voice);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn engine_status(state: State<'_, AppState>) -> CmdResult<EngineStatus> {
     let slot = state.engine.lock().map_err(|e| e.to_string())?;
     Ok(slot
@@ -147,7 +167,9 @@ fn main() {
             pick_model,
             start_engine,
             stop_engine,
-            engine_status
+            engine_status,
+            list_voices,
+            set_voice
         ])
         .run(tauri::generate_context!())
         .expect("error while running VoxRust");
