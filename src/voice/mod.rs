@@ -8,6 +8,7 @@ pub mod effects;
 pub mod model;
 pub mod onnx;
 pub mod onnx_converter;
+pub mod spectral;
 pub mod worker;
 
 pub use converter::{PassthroughConverter, VoiceConverter};

@@ -65,7 +65,7 @@ select option{background:#111113;color:var(--text)}
 .voice-card.selected strong{color:#c9c9ff}
 .voice-card:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 .pitch-row{display:flex;align-items:center;gap:14px;padding:16px 20px;border-top:1px solid var(--border)}
-.pitch-row label{color:var(--muted);font-size:12px;min-width:36px}
+.pitch-row label{color:var(--muted);font-size:12px;min-width:56px}
 .pitch-row input[type=range]{flex:1;accent-color:var(--accent-strong)}
 .pitch-row output{min-width:48px;color:var(--text);font-variant-numeric:tabular-nums;text-align:right}
 .pitch-hint{margin:0;padding:0 20px 16px}
@@ -83,3 +83,4 @@ select option{background:#111113;color:var(--text)}
 .preview-meter span.playing{background:var(--accent)}
 .preview-status{margin:0}
 .button{white-space:nowrap}
+.slider-row{border-top:0;padding-top:0}

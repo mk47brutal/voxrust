@@ -94,12 +94,18 @@
             <output id="pitchValue" for="pitch">0 st</output>
             <button class="button button-secondary button-small" id="pitchReset" type="button">Reset</button>
           </div>
+          <div class="pitch-row slider-row">
+            <label for="formant">Formant</label>
+            <input id="formant" type="range" min="-6" max="6" step="0.25" value="0">
+            <output id="formantValue" for="formant">0 st</output>
+            <button class="button button-secondary button-small" id="formantReset" type="button">Reset</button>
+          </div>
           <div class="preview-row">
             <button class="button button-secondary" id="previewButton" type="button">Preview voice</button>
             <span class="preview-meter" aria-hidden="true"><span id="previewProgress"></span></span>
             <span class="hint preview-status" id="previewStatus">Records 3 seconds, then plays them back with this voice on your speakers.</span>
           </div>
-          <p class="hint pitch-hint">Voices switch instantly while a session runs. With a model selected, the voice is applied to the model's output.</p>
+          <p class="hint pitch-hint">Voices switch instantly while a session runs. <strong>Formant</strong> changes how big the speaker sounds: raise it for a smaller, younger or more feminine voice, lower it for a bigger or older one. If Girl or Boy sounds off on your voice, adjust Pitch and Formant.</p>
         </section>
         <section class="panel session-panel" id="session">
           <div class="panel-header"><div><p class="eyebrow">Session</p><h3 id="sessionTitle">Not running</h3></div><span class="status" id="sessionStatus">Idle</span></div>

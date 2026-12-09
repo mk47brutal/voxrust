@@ -322,12 +322,7 @@ fn run_session(
     )?;
 
     let block_ms = audio::BLOCK_SAMPLES as f32 * 1000.0 / input_rate as f32;
-    // A pitch-shifting voice adds about half its 40 ms window.
-    let voice_ms = config
-        .voice
-        .filter(|v| !v.is_neutral())
-        .map(|_| 20.0)
-        .unwrap_or(0.0);
+    let voice_ms = config.voice.map(|v| v.latency_ms()).unwrap_or(0.0);
     let chunk_ms = if chunk == 0 {
         0.0
     } else {

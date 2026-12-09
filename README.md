@@ -68,11 +68,15 @@ cargo run --release -- run --model models\voice.onnx --model-rate 16000 --chunk-
 
 ### Built-in voices
 
-No model needed. Pick a voice in the app (it switches instantly while a session runs) and fine-tune with the pitch slider (±12 semitones).
+No model needed. Pick a voice in the app (it switches instantly while a session runs) and fine-tune it with the **Pitch** (±12 semitones) and **Formant** (±6 semitones) sliders.
 
 | Voice | Effect |
 | --- | --- |
-| Natural | Your voice; use the pitch slider alone |
+| Natural | Your voice; use the sliders alone |
+| Girl | +6 semitones pitch, formants raised ~18% (shorter vocal tract) |
+| Boy | −5 semitones pitch, formants lowered ~12% |
+| Child | +9 semitones pitch, formants raised ~30% |
+| Old | −2 semitones, slightly lower formants, shaky vibrato and tremolo |
 | Deep | −5 semitones with extra low end |
 | Chipmunk | +8 semitones |
 | Robot | Ring modulation and a metallic comb filter |
@@ -81,14 +85,14 @@ No model needed. Pick a voice in the app (it switches instantly while a session 
 | Radio | Narrow walkie-talkie band with grit |
 | Cave | Long, darkening echo |
 
-Voices are plain DSP, so they use almost no CPU. Pitch-shifting voices add about 20 ms of latency. With an ONNX model selected, the voice is applied to the model's output.
+Voices are plain DSP, so they use almost no CPU (about 1% of one core). Pitch-only voices add about 20 ms of latency. Girl, Boy, Child, Old and any formant change use a spectral shifter that moves pitch and formants separately, which adds about 24 ms. Pitch alone makes a voice sound sped up; formants are what make it sound like a different person. The presets assume an adult male voice, so if you have a higher voice, lower Pitch and Formant for Girl, or use Boy as is. With an ONNX model selected, the voice is applied to the model's output.
 
 From the command line:
 
 ```powershell
 cargo run --release -- voices
 cargo run --release -- run --voice robot --pitch -2      # type another voice name + Enter to switch
-cargo run --release -- render in.wav out.wav --voice monster
+cargo run --release -- render in.wav out.wav --voice girl --formant 1
 ```
 
 ### VoxRust Mic (use your voice in Discord, OBS and games)
