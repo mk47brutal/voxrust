@@ -15,7 +15,7 @@
         <a class="nav-item active" href="#overview">Overview</a>
         <a class="nav-item" href="#audio">Audio</a>
         <a class="nav-item" href="#models">Models</a>
-        <a class="nav-item" href="#settings">Settings</a>
+        <a class="nav-item" href="#session">Session</a>
       </nav>
       <div class="sidebar-footer"><span class="status-dot" aria-hidden="true"></span><span>Local processing</span></div>
     </aside>
@@ -25,32 +25,67 @@
         <button class="button button-primary" id="startButton" type="button">Start session</button>
       </header>
       <section class="content" id="overview">
-        <div class="intro"><h2>Voice processing</h2><p>Configure your input, choose a local model, and start a session. Audio stays on this machine.</p></div>
+        <div class="intro"><h2>Voice processing</h2><p>Pick a microphone, an output and a local model, then start a session. Audio stays on this machine.</p></div>
         <div class="section-grid">
           <section class="panel" id="audio">
-            <div class="panel-header"><div><p class="eyebrow">Input</p><h3>Microphone</h3></div><span class="badge">Ready</span></div>
-            <div class="field"><label for="device">Input device</label><select id="device"><option>Default microphone</option></select></div>
+            <div class="panel-header">
+              <div><p class="eyebrow">Routing</p><h3>Audio devices</h3></div>
+              <button class="button button-secondary button-small" id="refreshDevices" type="button">Refresh</button>
+            </div>
+            <div class="field">
+              <label for="inputDevice">Input device</label>
+              <select id="inputDevice"><option value="">System default</option></select>
+            </div>
+            <div class="field field-tight">
+              <label for="outputDevice">Output device</label>
+              <select id="outputDevice"><option value="">System default</option></select>
+              <p class="hint">To use the converted voice in Discord, OBS or a game, choose a virtual cable here (for example VB-Audio “CABLE Input”) and select its recording side in that app.</p>
+            </div>
             <div class="metric-row">
-              <div><span class="metric-label">Sample rate</span><strong>48 kHz</strong></div>
-              <div><span class="metric-label">Channels</span><strong>Mono</strong></div>
-              <div><span class="metric-label">Buffer</span><strong>10 ms</strong></div>
+              <div><span class="metric-label">Input rate</span><strong id="inputRate">—</strong></div>
+              <div><span class="metric-label">Output rate</span><strong id="outputRate">—</strong></div>
+              <div><span class="metric-label">Block</span><strong>480 samples</strong></div>
             </div>
           </section>
           <section class="panel" id="models">
-            <div class="panel-header"><div><p class="eyebrow">Conversion</p><h3>Voice model</h3></div><span class="badge badge-muted">Local</span></div>
-            <div class="model-row"><div><strong>Passthrough</strong><p>Audio input without conversion.</p></div><span class="model-state">Active</span></div>
-            <div class="model-row"><div><strong>ONNX model</strong><p>Load a compatible local model when configured.</p></div><button class="button button-secondary" type="button">Choose</button></div>
+            <div class="panel-header">
+              <div><p class="eyebrow">Conversion</p><h3>Voice model</h3></div>
+              <span class="badge badge-muted" id="modelBadge">Passthrough</span>
+            </div>
+            <div class="field">
+              <label for="modelSelect">Model</label>
+              <div class="inline">
+                <select id="modelSelect"><option value="">Passthrough (no conversion)</option></select>
+                <button class="button button-secondary" id="browseModel" type="button">Browse…</button>
+              </div>
+              <p class="hint" id="modelsHint">Put .onnx files in your models folder or browse to one.</p>
+            </div>
+            <div class="field-grid" id="modelSettings">
+              <div><label for="modelRate">Model input rate (Hz)</label><input id="modelRate" type="number" min="8000" max="96000" step="100" value="16000"></div>
+              <div><label for="modelOutRate">Model output rate (Hz)</label><input id="modelOutRate" type="number" min="8000" max="96000" step="100" value="16000"></div>
+              <div><label for="chunkMs">Chunk (ms)</label><input id="chunkMs" type="number" min="5" max="500" step="5" value="20"></div>
+            </div>
           </section>
         </div>
-        <section class="panel session-panel">
+        <section class="panel session-panel" id="session">
           <div class="panel-header"><div><p class="eyebrow">Session</p><h3 id="sessionTitle">Not running</h3></div><span class="status" id="sessionStatus">Idle</span></div>
-          <div class="session-line"><span class="line-track"><span class="line-progress" id="progress"></span></span><span class="latency" id="latency">— ms</span></div>
+          <div class="session-line">
+            <span class="metric-label meter-label">Input level</span>
+            <span class="line-track"><span class="line-progress" id="level"></span></span>
+            <span class="latency" id="latency">— ms</span>
+          </div>
+          <div class="metric-row metric-row-4">
+            <div><span class="metric-label">Inference</span><strong id="inference">—</strong></div>
+            <div><span class="metric-label">Buffered</span><strong id="buffered">—</strong></div>
+            <div><span class="metric-label">Dropped</span><strong id="dropped">—</strong></div>
+            <div><span class="metric-label">Underruns</span><strong id="underruns">—</strong></div>
+          </div>
           <div class="session-actions"><p id="sessionMessage">Start a session to begin processing audio.</p><button class="button button-secondary" id="stopButton" type="button" disabled>Stop</button></div>
         </section>
-        <section class="privacy-note"><strong>Local by default.</strong><span>VoxRust is designed so microphone audio and voice profiles remain on your machine.</span></section>
+        <section class="privacy-note"><strong>Local by default.</strong><span>Microphone audio and voice models stay on your machine. Only use voices you have permission to use.</span></section>
       </section>
     </main>
   </div>
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

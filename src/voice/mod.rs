@@ -9,8 +9,8 @@ pub mod onnx;
 pub mod onnx_converter;
 pub mod worker;
 
-pub use converter::{PassthroughConverter, VoiceConverter, VoiceProfile};
+pub use converter::{PassthroughConverter, VoiceConverter};
 pub use model::{discover_models, ModelInfo};
-pub use onnx::OnnxVoiceModel;
+pub use onnx::{create_environment, OnnxVoiceModel};
 pub use onnx_converter::OnnxMonoConverter;
-pub use worker::ConversionWorker;
+pub use worker::{ConversionWorker, WorkerConfig, WorkerCounters};

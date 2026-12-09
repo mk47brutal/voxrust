@@ -16,4 +16,4 @@ The interface intentionally avoids common AI-generated UI patterns: no hero grad
 
 The direction is informed by the hierarchy, spacing, restrained navigation, and reduced visual noise described in Linear's recent UI work, Stripe's emphasis on visual hierarchy and spacing, and Notion's standardized spacing rhythm. It is an original VoxRust interface, not a copy of any of those products.
 
-index.html is a static prototype. The controls are intentionally lightweight until the Rust backend and desktop shell are connected.
+The UI talks to the Rust engine through Tauri commands (`list_devices`, `list_models`, `pick_model`, `start_engine`, `stop_engine`, `engine_status`). Opened in a plain browser it shows a notice instead, since there is no backend to call.

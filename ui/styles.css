@@ -39,3 +39,19 @@ select:focus{border-color:var(--accent)}
 .session-actions p{margin:0;color:var(--muted)}.privacy-note{display:flex;align-items:baseline;gap:8px;margin-top:20px;padding:0 2px;color:var(--subtle);font-size:12px}.privacy-note strong{color:var(--muted);font-weight:500}
 @media(max-width:1000px){body{min-width:0}.app-shell{grid-template-columns:180px minmax(0,1fr)}.topbar,.content{padding-left:24px;padding-right:24px}}
 @media(max-width:760px){.app-shell{grid-template-columns:1fr}.sidebar{position:static;height:auto;border-right:0;border-bottom:1px solid var(--border)}.sidebar-footer{display:none}.nav{grid-template-columns:repeat(4,1fr)}.section-grid{grid-template-columns:1fr}}
+input[type=number]{width:100%;height:36px;padding:0 10px;color:var(--text);background:#0d0d0f;border:1px solid var(--border-strong);border-radius:6px;outline:none;font:inherit;font-variant-numeric:tabular-nums}
+input:focus{border-color:var(--accent)}
+select:disabled,input:disabled{opacity:.55}
+.field-tight{padding-top:0}
+.hint{margin:8px 0 0;color:var(--subtle);font-size:12px;line-height:1.45;word-break:break-word}
+.inline{display:flex;gap:8px}.inline select{flex:1;min-width:0}
+.field-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;padding:0 20px 20px}
+.field-grid label{display:block;margin-bottom:8px;color:var(--muted);font-size:12px}
+.field-grid[hidden]{display:none}
+.button-small{height:28px;padding:0 10px;font-size:12px}
+.meter-label{margin:0;min-width:72px}
+.metric-row-4{grid-template-columns:repeat(4,1fr)}
+.status.error{border-color:#5a2d2d;color:#e08a8a}
+:root{color-scheme:dark}
+select{appearance:none;-webkit-appearance:none;padding-right:30px;background-color:#0d0d0f;background-image:linear-gradient(45deg,transparent 50%,var(--muted) 50%),linear-gradient(135deg,var(--muted) 50%,transparent 50%);background-position:calc(100% - 16px) 50%,calc(100% - 11px) 50%;background-size:5px 5px,5px 5px;background-repeat:no-repeat;text-overflow:ellipsis}
+select option{background:#111113;color:var(--text)}
