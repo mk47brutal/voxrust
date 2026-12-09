@@ -3,6 +3,16 @@ name = "voxrust-app"
 version = "0.1.0"
 description = "VoxRust desktop application"
 edition = "2021"
+license = "MIT"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
 
 [dependencies]
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+voxrust = { path = ".." }

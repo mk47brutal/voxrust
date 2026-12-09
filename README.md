@@ -30,20 +30,63 @@ Windows virtual microphone
 Other applications
 ```
 
-## Development stages
+## Status
 
 - [x] Rust project and audio-host scaffold
 - [x] Real-time audio transport abstraction
 - [x] Voice-conversion interface
-- [ ] Device enumeration and selectable input/output
-- [ ] Sample-rate conversion
-- [ ] Worker-thread inference pipeline
-- [ ] Local ONNX/model backend
+- [x] Device enumeration and selectable input/output
+- [x] Sample-rate conversion (capture → model → playback rates)
+- [x] Worker-thread inference pipeline with a bounded latency budget
+- [x] Local ONNX model backend (generic `[1, samples]` → `[1, samples]` models)
+- [x] Latency/CPU monitoring (input level, inference time, buffering, drops, underruns)
+- [x] Desktop UI wired to the engine
+- [ ] Model adapters for real voice-conversion graphs (pitch, speaker embedding inputs)
 - [ ] Voice-profile import and management
-- [ ] Windows virtual microphone integration
-- [ ] Latency/CPU monitoring
-- [ ] Desktop UI
-- [ ] Automated Windows builds
+- [ ] Built-in Windows virtual microphone (today: route output to a virtual cable)
+- [ ] Automated Windows installer builds
+
+## Getting started
+
+Requirements: Rust (stable), Node.js 20+, and on Windows the WebView2 runtime (preinstalled on Windows 10/11).
+
+```powershell
+npm install
+npm run tauri dev        # desktop app with hot-reloading UI
+npm run tauri build      # NSIS/MSI installer in target/release/bundle
+```
+
+Command-line host:
+
+```powershell
+cargo run --release -- devices
+cargo run --release -- run --output "CABLE Input (VB-Audio Virtual Cable)"
+cargo run --release -- run --model models\voice.onnx --model-rate 16000 --chunk-ms 20
+```
+
+### Using the converted voice in other apps
+
+Until VoxRust ships its own virtual microphone driver, install a virtual audio cable (for example [VB-Audio Virtual Cable](https://vb-audio.com/Cable/)). Pick its playback side (`CABLE Input`) as VoxRust's **output**, then pick its recording side (`CABLE Output`) as the microphone in Discord, OBS, or your game.
+
+### Models and ONNX Runtime
+
+Put `.onnx` files in the models folder shown in the app (`%APPDATA%\com.voxrust.app\models`) or in a `models` folder next to the executable, or use **Browse…**.
+
+The built-in adapter feeds the model's first input a mono `f32` tensor shaped `[1, samples]` at the configured model rate and plays its first output. Set the model's input/output sample rates and chunk length in the app.
+
+VoxRust loads ONNX Runtime at run time, so building needs no native download. Place `onnxruntime.dll` (1.22 or newer, from the [official releases](https://github.com/microsoft/onnxruntime/releases)) next to `voxrust.exe`/`VoxRust.exe`, or set `ORT_DYLIB_PATH`. Do not rely on the older copy Windows keeps in `System32`.
+
+## Project layout
+
+| Path | Contents |
+| --- | --- |
+| `src/audio` | Device listing, capture, playback, streaming resampler |
+| `src/voice` | `VoiceConverter` trait, passthrough and ONNX converters, inference worker |
+| `src/engine.rs` | Starts/stops a full session and reports live status |
+| `src/main.rs` | Command-line host |
+| `src-tauri` | Desktop shell and Tauri commands |
+| `ui` | Desktop UI (plain HTML/CSS/JS, built with Vite) |
+| `tests` | Integration tests, including a real ONNX model run |
 
 ## Privacy
 

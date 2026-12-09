@@ -1,55 +1,60 @@
 use anyhow::{Context, Result};
 use ort::value::Tensor;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use super::{OnnxVoiceModel, VoiceConverter};
 
 /// Generic low-latency ONNX adapter for models whose first input and first
-/// output are mono float tensors shaped like [1, samples].
+/// output are mono float tensors shaped like `[1, samples]`.
 ///
 /// A real voice-conversion model can provide a specialized adapter when its
 /// graph requires pitch, speaker embeddings, or other auxiliary inputs.
 pub struct OnnxMonoConverter {
     model: OnnxVoiceModel,
+    input_name: String,
 }
 
 impl OnnxMonoConverter {
-    pub fn load(path: impl AsRef<Path>, environment: &ort::environment::Environment) -> Result<Self> {
-        Ok(Self {
-            model: OnnxVoiceModel::load(path, environment)?,
-        })
+    pub fn load(
+        path: impl AsRef<Path>,
+        environment: &ort::environment::Environment,
+    ) -> Result<Self> {
+        let model = OnnxVoiceModel::load(path, environment)?;
+        let input_name = model
+            .input_names()
+            .into_iter()
+            .next()
+            .context("ONNX model has no inputs")?;
+        anyhow::ensure!(
+            !model.output_names().is_empty(),
+            "ONNX model has no outputs"
+        );
+        Ok(Self { model, input_name })
     }
 
     pub fn model_path(&self) -> &Path {
         &self.model.path
     }
-
-    pub fn input_names(&self) -> Vec<String> {
-        self.model.input_names()
-    }
-
-    pub fn output_names(&self) -> Vec<String> {
-        self.model.output_names()
-    }
 }
 
 impl VoiceConverter for OnnxMonoConverter {
-    fn convert(&mut self, input: &[f32], output: &mut Vec<f32>) -> Result<()> {
-        if self.model.session.inputs().is_empty() {
-            anyhow::bail!("ONNX model has no inputs");
-        }
-        if self.model.session.outputs().is_empty() {
-            anyhow::bail!("ONNX model has no outputs");
-        }
+    fn name(&self) -> String {
+        self.model
+            .path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| format!("ONNX: {s}"))
+            .unwrap_or_else(|| "ONNX model".into())
+    }
 
-        let input_name = self.model.session.inputs()[0].name().to_string();
+    fn convert(&mut self, input: &[f32], output: &mut Vec<f32>) -> Result<()> {
         let tensor = Tensor::from_array(([1usize, input.len()], input.to_vec().into_boxed_slice()))
             .context("failed to create ONNX audio tensor")?;
 
         let outputs = self
             .model
             .session
-            .run(ort::inputs! { input_name => tensor })
+            .run(ort::inputs! { self.input_name.as_str() => tensor })
             .context("ONNX voice inference failed")?;
 
         let (_, data) = outputs[0]
@@ -61,6 +66,3 @@ impl VoiceConverter for OnnxMonoConverter {
         Ok(())
     }
 }
-
-#[allow(dead_code)]
-fn _keep_path_type_used(_: PathBuf) {}

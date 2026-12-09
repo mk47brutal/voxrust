@@ -3,3 +3,9 @@
 *.onnx
 *.onnx.data
 .env
+
+# Tiny test fixtures are versioned on purpose.
+!tests/fixtures/*.onnx
+/dist
+/node_modules
+/models
