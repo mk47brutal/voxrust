@@ -41,6 +41,25 @@ jobs:
           Copy-Item "$env:RUNNER_TEMP\$name\lib\onnxruntime.dll" src-tauri/onnxruntime/
           Copy-Item "$env:RUNNER_TEMP\$name\LICENSE" src-tauri/onnxruntime/ONNXRUNTIME-LICENSE.txt
 
+      # VB-CABLE (VB-Audio, donationware) powers "VoxRust Mic". Redistribution
+      # is permitted when users can identify it and donate; the app credits it.
+      - name: Fetch VB-CABLE
+        shell: pwsh
+        run: |
+          $ok = $false
+          foreach ($pack in "VBCABLE_Driver_Pack45.zip", "VBCABLE_Driver_Pack43.zip") {
+            try {
+              Invoke-WebRequest "https://download.vb-audio.com/Download_CABLE/$pack" -OutFile vbcable.zip
+              $ok = $true; break
+            } catch { Write-Host "Could not download $pack" }
+          }
+          if (-not $ok) { throw "VB-CABLE download failed" }
+          Expand-Archive vbcable.zip -DestinationPath src-tauri/vbcable -Force
+          if (-not (Test-Path src-tauri/vbcable/VBCABLE_Setup_x64.exe)) {
+            Get-ChildItem -Recurse src-tauri/vbcable | Select-Object FullName
+            throw "VBCABLE_Setup_x64.exe not found in the VB-CABLE package"
+          }
+
       - name: Build and publish installer
         uses: tauri-apps/tauri-action@v0
         env:
@@ -55,7 +74,7 @@ jobs:
             - `VoxRust_*_x64-setup.exe` (NSIS, recommended)
             - `VoxRust_*_x64_en-US.msi`
 
-            ONNX Runtime ${{ env.ORT_VERSION }} is included. To use the converted voice in Discord/OBS/games, install a virtual audio cable and select its `CABLE Input` as VoxRust's output.
+            ONNX Runtime ${{ env.ORT_VERSION }} is included. To use your converted voice in Discord, OBS or games, press **Set up VoxRust Mic** in the app, then choose **VoxRust Mic** as your microphone there. This uses the bundled [VB-CABLE](https://vb-audio.com/Cable/) driver by VB-Audio (donationware).
 
             The installer is not code-signed yet, so Windows SmartScreen may warn: choose **More info → Run anyway**.
           releaseDraft: false

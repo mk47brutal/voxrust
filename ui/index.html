@@ -27,6 +27,20 @@
       </header>
       <section class="content" id="overview">
         <div class="intro"><h2>Voice processing</h2><p>Pick a microphone, an output and a local model, then start a session. Audio stays on this machine.</p></div>
+        <section class="panel mic-panel" id="mic">
+          <div class="mic-row">
+            <div class="mic-text">
+              <p class="eyebrow">Virtual microphone</p>
+              <h3 id="micTitle">VoxRust Mic</h3>
+              <p class="hint" id="micMessage">Checking…</p>
+            </div>
+            <div class="mic-actions">
+              <span class="status" id="micStatus">—</span>
+              <button class="button button-primary" id="micSetup" type="button" hidden>Set up VoxRust Mic</button>
+            </div>
+          </div>
+          <p class="hint mic-credit">VoxRust Mic is built on <a href="#" id="cableLink">VB-CABLE</a> by VB-Audio (donationware). If you find it useful, please support VB-Audio.</p>
+        </section>
         <div class="section-grid">
           <section class="panel" id="audio">
             <div class="panel-header">
@@ -40,7 +54,7 @@
             <div class="field field-tight">
               <label for="outputDevice">Output device</label>
               <select id="outputDevice"><option value="">System default</option></select>
-              <p class="hint">To use the converted voice in Discord, OBS or a game, choose a virtual cable here (for example VB-Audio “CABLE Input”) and select its recording side in that app.</p>
+              <p class="hint">Choose <strong>VoxRust Mic</strong> to send your converted voice to Discord, OBS and games. Pick your speakers only to hear yourself.</p>
             </div>
             <div class="metric-row">
               <div><span class="metric-label">Input rate</span><strong id="inputRate">—</strong></div>
@@ -79,6 +93,11 @@
             <input id="pitch" type="range" min="-12" max="12" step="0.5" value="0">
             <output id="pitchValue" for="pitch">0 st</output>
             <button class="button button-secondary button-small" id="pitchReset" type="button">Reset</button>
+          </div>
+          <div class="preview-row">
+            <button class="button button-secondary" id="previewButton" type="button">Preview voice</button>
+            <span class="preview-meter" aria-hidden="true"><span id="previewProgress"></span></span>
+            <span class="hint preview-status" id="previewStatus">Records 3 seconds, then plays them back with this voice on your speakers.</span>
           </div>
           <p class="hint pitch-hint">Voices switch instantly while a session runs. With a model selected, the voice is applied to the model's output.</p>
         </section>

@@ -13,7 +13,13 @@ const el = {
   dropped: $("dropped"), underruns: $("underruns"),
   voiceGrid: $("voiceGrid"), voiceBadge: $("voiceBadge"), pitch: $("pitch"), pitchValue: $("pitchValue"),
   pitchReset: $("pitchReset"),
+  micTitle: $("micTitle"), micMessage: $("micMessage"), micStatus: $("micStatus"), micSetup: $("micSetup"),
+  cableLink: $("cableLink"),
+  previewButton: $("previewButton"), previewProgress: $("previewProgress"), previewStatus: $("previewStatus"),
 };
+
+let mic = null; // MicStatus from Rust
+const MIC_VALUE = "__voxrust_mic__";
 
 let voices = [];
 let currentPreset = "natural";
@@ -47,7 +53,7 @@ function fillSelect(select, items, firstLabel, wanted) {
 function showRates() {
   const pick = (list, name) => list.find((d) => d.name === name) || list.find((d) => d.is_default);
   el.inputRate.textContent = khz(pick(devices.inputs, el.input.value)?.sample_rate);
-  el.outputRate.textContent = khz(pick(devices.outputs, el.output.value)?.sample_rate);
+  el.outputRate.textContent = khz(pick(devices.outputs, outputDeviceName() ?? "")?.sample_rate);
 }
 
 async function refreshDevices() {
@@ -55,7 +61,11 @@ async function refreshDevices() {
   devices = await invoke("list_devices");
   const opts = (list) => list.map((d) => ({ label: d.is_default ? `${d.name} (default)` : d.name, value: d.name }));
   fillSelect(el.input, opts(devices.inputs), "System default", el.input.value || saved.input);
-  fillSelect(el.output, opts(devices.outputs), "System default", el.output.value || saved.output);
+  let outputs = opts(devices.outputs.filter((d) => d.name !== mic?.feedDevice));
+  if (mic?.feedDevice) outputs = [{ label: mic.named ? "VoxRust Mic (recommended)" : "VB-CABLE (rename pending)", value: MIC_VALUE }, ...outputs];
+  // First run with a working mic: send output there by default.
+  const wantedOut = el.output.value || saved.output || (mic?.ready ? MIC_VALUE : "");
+  fillSelect(el.output, outputs, "System default", wantedOut);
   showRates();
 }
 
@@ -126,8 +136,90 @@ function selectVoice(id) {
   applyVoice();
 }
 
+function outputDeviceName() {
+  if (el.output.value === MIC_VALUE) return mic?.feedDevice ?? null;
+  return el.output.value || null;
+}
+
+async function refreshMic() {
+  mic = await invoke("virtual_mic_status");
+  mic.ready = mic.installed && mic.named;
+  el.micSetup.hidden = true;
+  el.micStatus.classList.remove("running", "error");
+  if (!mic.supported) {
+    el.micStatus.textContent = "Windows only";
+    el.micMessage.textContent = "The virtual microphone is available on Windows.";
+  } else if (mic.ready) {
+    el.micStatus.textContent = "Ready";
+    el.micStatus.classList.add("running");
+    el.micMessage.textContent = "In Discord, OBS or Windows Sound settings, choose “VoxRust Mic” as your microphone. Keep the output below set to VoxRust Mic.";
+  } else if (mic.installed) {
+    el.micStatus.textContent = "Needs setup";
+    el.micMessage.textContent = "VB-CABLE is installed. Set up to rename it to “VoxRust Mic” (asks for administrator permission once).";
+    el.micSetup.hidden = false;
+    el.micSetup.textContent = "Rename to VoxRust Mic";
+  } else {
+    el.micStatus.textContent = "Not installed";
+    el.micMessage.textContent = "Create a “VoxRust Mic” that Discord, games and Windows can use. Windows will ask for administrator permission and to trust the VB-Audio driver.";
+    el.micSetup.hidden = false;
+    el.micSetup.textContent = "Set up VoxRust Mic";
+  }
+}
+
+async function setupMic() {
+  el.micSetup.disabled = true;
+  el.micStatus.textContent = "Setting up…";
+  el.micMessage.textContent = "Approve the Windows prompts to continue.";
+  try {
+    await invoke("setup_virtual_mic");
+    await refreshMic();
+    el.output.value = "";
+    await refreshDevices();
+    if (mic.ready) { el.output.value = MIC_VALUE; saveSettings(); showRates(); }
+    else el.micMessage.textContent = "Setup finished, but VoxRust Mic is not visible yet. If VB-CABLE was just installed, restart Windows and press Set up again.";
+  } catch (e) {
+    el.micStatus.textContent = "Setup failed";
+    el.micStatus.classList.add("error");
+    el.micMessage.textContent = String(e);
+  } finally {
+    el.micSetup.disabled = false;
+  }
+}
+
+let previewTimer = null;
+async function previewVoice() {
+  const seconds = 3;
+  el.previewButton.disabled = true;
+  try {
+    const report = await invoke("preview_voice", { input: el.input.value || null, voice: voiceSettings(), seconds });
+    el.previewStatus.textContent = report.inputPeak < 0.01
+      ? "Your microphone was silent. Check the input device, then try again."
+      : `Played on ${report.playedOn}. Press again to retry.`;
+  } catch (e) {
+    el.previewStatus.textContent = String(e);
+  } finally {
+    clearInterval(previewTimer);
+    el.previewProgress.style.width = "0";
+    el.previewButton.disabled = false;
+    el.previewButton.textContent = "Preview voice";
+  }
+}
+
+function onPreviewPhase(phase, seconds = 3) {
+  clearInterval(previewTimer);
+  const started = performance.now();
+  const label = phase === "recording" ? "Recording… speak now" : "Playing back…";
+  el.previewButton.textContent = phase === "recording" ? "Recording…" : "Playing…";
+  el.previewProgress.classList.toggle("playing", phase === "playing");
+  previewTimer = setInterval(() => {
+    const t = Math.min(1, (performance.now() - started) / (seconds * 1000));
+    el.previewProgress.style.width = `${t * 100}%`;
+    el.previewStatus.textContent = phase === "recording" ? `${label} ${Math.max(0, seconds - (performance.now() - started) / 1000).toFixed(1)} s` : label;
+  }, 50);
+}
+
 function buildConfig() {
-  const config = { inputDevice: el.input.value || null, outputDevice: el.output.value || null, model: null, voice: voiceSettings() };
+  const config = { inputDevice: el.input.value || null, outputDevice: outputDeviceName(), model: null, voice: voiceSettings() };
   if (el.model.value) {
     config.model = {
       path: el.model.value,
@@ -222,11 +314,15 @@ async function init() {
   if (saved.voice) currentPreset = saved.voice;
   if (saved.pitch) el.pitch.value = saved.pitch;
   el.pitch.addEventListener("input", applyVoice);
+  el.micSetup.addEventListener("click", setupMic);
+  el.cableLink.addEventListener("click", (e) => { e.preventDefault(); invoke("open_cable_homepage"); });
+  el.previewButton.addEventListener("click", previewVoice);
+  tauri.event.listen("preview", (e) => onPreviewPhase(e.payload.phase));
   el.pitchReset.addEventListener("click", () => { el.pitch.value = "0"; applyVoice(); });
 
   el.start.addEventListener("click", start);
   el.stop.addEventListener("click", stop);
-  el.refresh.addEventListener("click", () => refreshDevices().catch((e) => showError(String(e))));
+  el.refresh.addEventListener("click", () => refreshMic().then(refreshDevices).catch((e) => showError(String(e))));
   el.browse.addEventListener("click", () => browse().catch((e) => showError(String(e))));
   el.input.addEventListener("change", () => { showRates(); saveSettings(); });
   el.output.addEventListener("change", () => { showRates(); saveSettings(); });
@@ -237,6 +333,7 @@ async function init() {
     voices = await invoke("list_voices");
     if (!voices.some((v) => v.id === currentPreset)) currentPreset = "natural";
     renderVoices();
+    await refreshMic().catch((e) => { el.micMessage.textContent = String(e); });
     await Promise.all([refreshDevices(), refreshModels()]);
     const s = await invoke("engine_status");
     if (s.running) {
