@@ -13,6 +13,7 @@ const el = {
   dropped: $("dropped"), underruns: $("underruns"),
   voiceGrid: $("voiceGrid"), voiceBadge: $("voiceBadge"), pitch: $("pitch"), pitchValue: $("pitchValue"),
   pitchReset: $("pitchReset"),
+  formant: $("formant"), formantValue: $("formantValue"), formantReset: $("formantReset"),
   micTitle: $("micTitle"), micMessage: $("micMessage"), micStatus: $("micStatus"), micSetup: $("micSetup"),
   cableLink: $("cableLink"),
   previewButton: $("previewButton"), previewProgress: $("previewProgress"), previewStatus: $("previewStatus"),
@@ -36,7 +37,7 @@ function saveSettings() {
     localStorage.setItem(SETTINGS_KEY, JSON.stringify({
       input: el.input.value, output: el.output.value, model: el.model.value,
       modelRate: el.modelRate.value, modelOutRate: el.modelOutRate.value, chunkMs: el.chunkMs.value,
-      voice: currentPreset, pitch: el.pitch.value,
+      voice: currentPreset, pitch: el.pitch.value, formant: el.formant.value,
     }));
   } catch { /* storage unavailable */ }
 }
@@ -89,7 +90,11 @@ function showModel() {
 }
 
 function voiceSettings() {
-  return { preset: currentPreset, pitchSemitones: Number(el.pitch.value) || 0 };
+  return {
+    preset: currentPreset,
+    pitchSemitones: Number(el.pitch.value) || 0,
+    formantSemitones: Number(el.formant.value) || 0,
+  };
 }
 
 function renderVoices() {
@@ -117,9 +122,13 @@ function showVoice() {
     b.setAttribute("aria-checked", String(on));
   }
   const label = voices.find((v) => v.id === currentPreset)?.label ?? "Natural";
+  const signed = (v) => `${v > 0 ? "+" : ""}${v}`;
   const p = Number(el.pitch.value);
-  el.pitchValue.textContent = `${p > 0 ? "+" : ""}${p} st`;
-  el.voiceBadge.textContent = p ? `${label} ${p > 0 ? "+" : ""}${p}` : label;
+  const f = Number(el.formant.value);
+  el.pitchValue.textContent = `${signed(p)} st`;
+  el.formantValue.textContent = `${signed(f)} st`;
+  const extras = [p ? `P${signed(p)}` : "", f ? `F${signed(f)}` : ""].filter(Boolean).join(" ");
+  el.voiceBadge.textContent = extras ? `${label} ${extras}` : label;
 }
 
 // Push the voice to a running session; harmless when stopped.
@@ -319,6 +328,9 @@ async function init() {
   el.previewButton.addEventListener("click", previewVoice);
   tauri.event.listen("preview", (e) => onPreviewPhase(e.payload.phase));
   el.pitchReset.addEventListener("click", () => { el.pitch.value = "0"; applyVoice(); });
+  if (saved.formant) el.formant.value = saved.formant;
+  el.formant.addEventListener("input", applyVoice);
+  el.formantReset.addEventListener("click", () => { el.formant.value = "0"; applyVoice(); });
 
   el.start.addEventListener("click", start);
   el.stop.addEventListener("click", stop);
@@ -337,7 +349,12 @@ async function init() {
     await Promise.all([refreshDevices(), refreshModels()]);
     const s = await invoke("engine_status");
     if (s.running) {
-      if (s.voice) { currentPreset = s.voice.preset; el.pitch.value = s.voice.pitchSemitones; showVoice(); }
+      if (s.voice) {
+        currentPreset = s.voice.preset;
+        el.pitch.value = s.voice.pitchSemitones;
+        el.formant.value = s.voice.formantSemitones ?? 0;
+        showVoice();
+      }
       setRunning(true, s.info);
       pollTimer = setInterval(poll, 150);
     }

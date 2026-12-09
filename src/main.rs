@@ -4,7 +4,7 @@
 //! voxrust devices
 //! voxrust voices
 //! voxrust models [DIR]
-//! voxrust render IN.wav OUT.wav --voice NAME [--pitch SEMITONES]
+//! voxrust render IN.wav OUT.wav --voice NAME [--pitch SEMITONES] [--formant SEMITONES]
 //! voxrust run [--input NAME] [--output NAME] [--voice NAME] [--pitch SEMITONES]
 //!             [--model FILE.onnx] [--model-rate HZ] [--model-output-rate HZ]
 //!             [--chunk-ms MS] [--onnx-runtime PATH]
@@ -57,6 +57,7 @@ fn print_help() {
          --output NAME           playback device, e.g. a virtual cable (default: system default)\n  \
          --voice NAME            built-in voice (see `voxrust voices`)\n  \
          --pitch SEMITONES       extra pitch shift, -12 to 12\n  \
+         --formant SEMITONES     extra formant shift, -6 to 6 (+ smaller/younger, - bigger/older)\n  \
          --model FILE            ONNX model; omit for passthrough\n  \
          --model-rate HZ         model input sample rate (default 16000)\n  \
          --model-output-rate HZ  model output sample rate (default: same as input)\n  \
@@ -92,8 +93,13 @@ fn print_voices() {
     }
 }
 
-/// Parses `--voice` / `--pitch` into settings. `--pitch` alone means Natural.
-fn voice_settings(preset: Option<String>, pitch: Option<f32>) -> Result<Option<VoiceSettings>> {
+/// Parses `--voice` / `--pitch` / `--formant` into settings. Shifts alone
+/// mean Natural.
+fn voice_settings(
+    preset: Option<String>,
+    pitch: Option<f32>,
+    formant: Option<f32>,
+) -> Result<Option<VoiceSettings>> {
     let preset = match preset {
         Some(name) => Some(VoicePreset::from_id(&name).with_context(|| {
             format!("unknown voice '{name}' (run `voxrust voices` for the list)")
@@ -106,11 +112,18 @@ fn voice_settings(preset: Option<String>, pitch: Option<f32>) -> Result<Option<V
             "--pitch must be between -12 and 12"
         );
     }
-    Ok(match (preset, pitch) {
-        (None, None) => None,
-        (preset, pitch) => Some(VoiceSettings {
+    if let Some(f) = formant {
+        anyhow::ensure!(
+            (-6.0..=6.0).contains(&f),
+            "--formant must be between -6 and 6"
+        );
+    }
+    Ok(match (preset, pitch, formant) {
+        (None, None, None) => None,
+        (preset, pitch, formant) => Some(VoiceSettings {
             preset: preset.unwrap_or(VoicePreset::Natural),
             pitch_semitones: pitch.unwrap_or(0.0),
+            formant_semitones: formant.unwrap_or(0.0),
         }),
     })
 }
@@ -118,7 +131,7 @@ fn voice_settings(preset: Option<String>, pitch: Option<f32>) -> Result<Option<V
 /// Applies a built-in voice to a WAV file (any channel count; output is mono).
 fn render(args: Vec<String>) -> Result<()> {
     let mut paths = Vec::new();
-    let (mut preset, mut pitch) = (None, None);
+    let (mut preset, mut pitch, mut formant) = (None, None, None);
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -131,6 +144,14 @@ fn render(args: Vec<String>) -> Result<()> {
                         .context("--pitch")?,
                 )
             }
+            "--formant" => {
+                formant = Some(
+                    it.next()
+                        .context("--formant needs a value")?
+                        .parse()
+                        .context("--formant")?,
+                )
+            }
             _ if arg.starts_with("--") => bail!("unknown option: {arg}"),
             _ => paths.push(arg),
         }
@@ -138,7 +159,8 @@ fn render(args: Vec<String>) -> Result<()> {
     let [input, output] = <[String; 2]>::try_from(paths).map_err(|_| {
         anyhow::anyhow!("usage: voxrust render IN.wav OUT.wav --voice NAME [--pitch N]")
     })?;
-    let settings = voice_settings(preset, pitch)?.context("choose a --voice and/or --pitch")?;
+    let settings = voice_settings(preset, pitch, formant)?
+        .context("choose a --voice, --pitch and/or --formant")?;
 
     let mut reader =
         hound::WavReader::open(&input).with_context(|| format!("failed to open {input}"))?;
@@ -195,7 +217,7 @@ fn parse_run_args(mut args: impl Iterator<Item = String>) -> Result<EngineConfig
     let mut model_rate = None;
     let mut model_out_rate = None;
     let mut chunk_ms = None;
-    let (mut preset, mut pitch) = (None, None);
+    let (mut preset, mut pitch, mut formant) = (None, None, None);
 
     while let Some(flag) = args.next() {
         let mut value = || args.next().with_context(|| format!("{flag} needs a value"));
@@ -211,6 +233,7 @@ fn parse_run_args(mut args: impl Iterator<Item = String>) -> Result<EngineConfig
             "--onnx-runtime" => config.onnx_runtime = Some(value()?.into()),
             "--voice" => preset = Some(value()?),
             "--pitch" => pitch = Some(value()?.parse().context("--pitch")?),
+            "--formant" => formant = Some(value()?.parse().context("--formant")?),
             other => bail!("unknown option: {other}"),
         }
     }
@@ -230,7 +253,7 @@ fn parse_run_args(mut args: impl Iterator<Item = String>) -> Result<EngineConfig
         bail!("--model-rate, --model-output-rate and --chunk-ms need --model");
     }
 
-    config.voice = voice_settings(preset, pitch)?;
+    config.voice = voice_settings(preset, pitch, formant)?;
     Ok(config)
 }
 
@@ -273,11 +296,9 @@ fn run(config: EngineConfig) -> Result<()> {
                 }
                 match VoicePreset::from_id(cmd) {
                     Some(preset) => {
-                        let pitch = engine.voice().map(|v| v.pitch_semitones).unwrap_or(0.0);
-                        engine.set_voice(Some(VoiceSettings {
-                            preset,
-                            pitch_semitones: pitch,
-                        }));
+                        // Keep the user's pitch/formant offsets across switches.
+                        let current = engine.voice().unwrap_or(VoiceSettings::new(preset));
+                        engine.set_voice(Some(VoiceSettings { preset, ..current }));
                         println!("Voice: {}", preset.label());
                     }
                     None => println!("Unknown voice '{cmd}'. Type `voices` for the list."),
@@ -331,10 +352,13 @@ mod tests {
         assert_eq!(
             c.voice,
             Some(VoiceSettings {
-                preset: VoicePreset::Robot,
-                pitch_semitones: -3.0
+                pitch_semitones: -3.0,
+                ..VoiceSettings::new(VoicePreset::Robot)
             })
         );
+        let c = parse_run_args(args("--voice girl --formant -1.5")).unwrap();
+        assert_eq!(c.voice.unwrap().formant_semitones, -1.5);
+        assert!(parse_run_args(args("--formant 9")).is_err());
         let c = parse_run_args(args("--pitch 5")).unwrap();
         assert_eq!(c.voice.unwrap().preset, VoicePreset::Natural);
         assert!(parse_run_args(args("--voice nope")).is_err());
