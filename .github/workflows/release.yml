@@ -3,6 +3,8 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  # Actions tab -> Release -> Run workflow (on main) publishes the version
+  # in src-tauri/tauri.conf.json.
   workflow_dispatch:
 
 permissions:
@@ -44,8 +46,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          tagName: ${{ github.ref_name }}
-          releaseName: VoxRust ${{ github.ref_name }}
+          # __VERSION__ is the app version from tauri.conf.json; the tag is
+          # created on this commit if it does not exist yet.
+          tagName: v__VERSION__
+          releaseName: VoxRust v__VERSION__
           releaseBody: |
             Windows installers for VoxRust (x64). Pick **one**:
             - `VoxRust_*_x64-setup.exe` (NSIS, recommended)
