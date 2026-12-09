@@ -59,7 +59,7 @@ impl OnnxVoiceModel {
 
         let session = Session::builder(environment)
             .context("failed to create ONNX session builder")?
-            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .with_optimization_level(GraphOptimizationLevel::All)
             .map_err(|e| anyhow!("failed to configure ONNX optimization: {e}"))?
             .with_intra_threads(1)
             .map_err(|e| anyhow!("failed to configure ONNX worker threads: {e}"))?
