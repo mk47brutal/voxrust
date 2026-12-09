@@ -70,3 +70,16 @@ select option{background:#111113;color:var(--text)}
 .pitch-row output{min-width:48px;color:var(--text);font-variant-numeric:tabular-nums;text-align:right}
 .pitch-hint{margin:0;padding:0 20px 16px}
 @media(max-width:1000px){.voice-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.mic-panel{margin-bottom:16px}
+.mic-row{display:flex;align-items:center;justify-content:space-between;gap:24px;padding:18px 20px}
+.mic-text h3{margin-bottom:4px}.mic-text .hint{margin:0;max-width:640px}
+.mic-actions{display:flex;align-items:center;gap:12px;flex-shrink:0}
+.mic-credit{margin:0;padding:10px 20px 14px;border-top:1px solid var(--border)}
+.mic-credit a,.hint a{color:var(--muted)}.mic-credit a:hover{color:var(--text)}
+.hint strong{color:var(--muted);font-weight:500}
+.preview-row{display:flex;align-items:center;gap:14px;padding:16px 20px;border-top:1px solid var(--border)}
+.preview-meter{width:120px;height:4px;flex-shrink:0;overflow:hidden;background:#202024;border-radius:999px}
+.preview-meter span{display:block;width:0;height:100%;background:#d0605e}
+.preview-meter span.playing{background:var(--accent)}
+.preview-status{margin:0}
+.button{white-space:nowrap}

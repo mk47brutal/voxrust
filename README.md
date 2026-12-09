@@ -44,7 +44,8 @@ Other applications
 - [x] Built-in voice changer presets with live switching and a pitch slider
 - [ ] Model adapters for real voice-conversion graphs (pitch, speaker embedding inputs)
 - [ ] Voice-profile import and management
-- [ ] Built-in Windows virtual microphone (today: route output to a virtual cable)
+- [x] "VoxRust Mic" virtual microphone for Windows (one-click setup, based on VB-CABLE)
+- [x] Voice preview (record 3 s, play back with the chosen voice)
 - [ ] Automated Windows installer builds
 
 ## Getting started
@@ -90,9 +91,15 @@ cargo run --release -- run --voice robot --pitch -2      # type another voice na
 cargo run --release -- render in.wav out.wav --voice monster
 ```
 
-### Using the converted voice in other apps
+### VoxRust Mic (use your voice in Discord, OBS and games)
 
-Until VoxRust ships its own virtual microphone driver, install a virtual audio cable (for example [VB-Audio Virtual Cable](https://vb-audio.com/Cable/)). Pick its playback side (`CABLE Input`) as VoxRust's **output**, then pick its recording side (`CABLE Output`) as the microphone in Discord, OBS, or your game.
+1. In VoxRust, press **Set up VoxRust Mic**. Windows asks for administrator permission and, on first install, whether to trust the VB-Audio driver.
+2. VoxRust sets its **Output device** to **VoxRust Mic** automatically.
+3. In Discord (*Settings → Voice & Video → Input Device*), OBS, your game or Windows Sound settings, pick **VoxRust Mic (VB-Audio Virtual Cable)**.
+
+Under the hood: Windows only shows a new microphone when a signed audio driver creates it, so VoxRust bundles VB-Audio's signed [VB-CABLE](https://vb-audio.com/Cable/) (donationware; please support VB-Audio if you find it useful). Setup installs it if needed and renames its recording side to **VoxRust Mic** and its playback side to **VoxRust Mic Feed**. VoxRust plays your converted voice into the feed, and apps hear it on the mic. If you already use VB-CABLE for something else, setup renames that same cable.
+
+Use **Preview voice** to hear yourself: it records 3 seconds and plays them back with the selected voice on your speakers.
 
 ### Models and ONNX Runtime
 
