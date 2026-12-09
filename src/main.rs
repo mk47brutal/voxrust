@@ -2,10 +2,12 @@
 //!
 //! ```text
 //! voxrust devices
+//! voxrust voices
 //! voxrust models [DIR]
-//! voxrust run [--input NAME] [--output NAME] [--model FILE.onnx]
-//!             [--model-rate HZ] [--model-output-rate HZ] [--chunk-ms MS]
-//!             [--onnx-runtime PATH]
+//! voxrust render IN.wav OUT.wav --voice NAME [--pitch SEMITONES]
+//! voxrust run [--input NAME] [--output NAME] [--voice NAME] [--pitch SEMITONES]
+//!             [--model FILE.onnx] [--model-rate HZ] [--model-output-rate HZ]
+//!             [--chunk-ms MS] [--onnx-runtime PATH]
 //! ```
 
 use anyhow::{bail, Context, Result};
@@ -14,6 +16,7 @@ use std::sync::{
     Arc,
 };
 use std::time::Duration;
+use voxrust::voice::{VoicePreset, VoiceSettings};
 use voxrust::{audio, voice, Engine, EngineConfig, ModelConfig};
 
 fn main() -> Result<()> {
@@ -27,6 +30,11 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("devices") => print_devices(),
+        Some("voices") => {
+            print_voices();
+            Ok(())
+        }
+        Some("render") => render(args.collect()),
         Some("models") => print_models(args.next().unwrap_or_else(|| "models".into())),
         Some("run") | None => run(parse_run_args(args)?),
         Some("-h" | "--help" | "help") => {
@@ -43,9 +51,12 @@ fn main() -> Result<()> {
 fn print_help() {
     println!(
         "VoxRust - local real-time voice conversion\n\n\
-         USAGE:\n  voxrust devices\n  voxrust models [DIR]\n  voxrust run [OPTIONS]\n\n\
+         USAGE:\n  voxrust devices\n  voxrust voices\n  voxrust models [DIR]\n  \
+         voxrust render IN.wav OUT.wav --voice NAME [--pitch SEMITONES]\n  voxrust run [OPTIONS]\n\n\
          RUN OPTIONS:\n  --input NAME            capture device (default: system default)\n  \
          --output NAME           playback device, e.g. a virtual cable (default: system default)\n  \
+         --voice NAME            built-in voice (see `voxrust voices`)\n  \
+         --pitch SEMITONES       extra pitch shift, -12 to 12\n  \
          --model FILE            ONNX model; omit for passthrough\n  \
          --model-rate HZ         model input sample rate (default 16000)\n  \
          --model-output-rate HZ  model output sample rate (default: same as input)\n  \
@@ -74,6 +85,100 @@ fn print_devices() -> Result<()> {
     Ok(())
 }
 
+fn print_voices() {
+    println!("Built-in voices:");
+    for v in voice::list_voices() {
+        println!("  {:<10} {}", v.id, v.description);
+    }
+}
+
+/// Parses `--voice` / `--pitch` into settings. `--pitch` alone means Natural.
+fn voice_settings(preset: Option<String>, pitch: Option<f32>) -> Result<Option<VoiceSettings>> {
+    let preset = match preset {
+        Some(name) => Some(VoicePreset::from_id(&name).with_context(|| {
+            format!("unknown voice '{name}' (run `voxrust voices` for the list)")
+        })?),
+        None => None,
+    };
+    if let Some(p) = pitch {
+        anyhow::ensure!(
+            (-12.0..=12.0).contains(&p),
+            "--pitch must be between -12 and 12"
+        );
+    }
+    Ok(match (preset, pitch) {
+        (None, None) => None,
+        (preset, pitch) => Some(VoiceSettings {
+            preset: preset.unwrap_or(VoicePreset::Natural),
+            pitch_semitones: pitch.unwrap_or(0.0),
+        }),
+    })
+}
+
+/// Applies a built-in voice to a WAV file (any channel count; output is mono).
+fn render(args: Vec<String>) -> Result<()> {
+    let mut paths = Vec::new();
+    let (mut preset, mut pitch) = (None, None);
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--voice" => preset = Some(it.next().context("--voice needs a value")?),
+            "--pitch" => {
+                pitch = Some(
+                    it.next()
+                        .context("--pitch needs a value")?
+                        .parse()
+                        .context("--pitch")?,
+                )
+            }
+            _ if arg.starts_with("--") => bail!("unknown option: {arg}"),
+            _ => paths.push(arg),
+        }
+    }
+    let [input, output] = <[String; 2]>::try_from(paths).map_err(|_| {
+        anyhow::anyhow!("usage: voxrust render IN.wav OUT.wav --voice NAME [--pitch N]")
+    })?;
+    let settings = voice_settings(preset, pitch)?.context("choose a --voice and/or --pitch")?;
+
+    let mut reader =
+        hound::WavReader::open(&input).with_context(|| format!("failed to open {input}"))?;
+    let spec = reader.spec();
+    let channels = spec.channels as usize;
+    let samples: Vec<f32> = match spec.sample_format {
+        hound::SampleFormat::Float => reader.samples::<f32>().collect::<Result<_, _>>()?,
+        hound::SampleFormat::Int => {
+            let scale = (1i64 << (spec.bits_per_sample - 1)) as f32;
+            reader
+                .samples::<i32>()
+                .map(|s| s.map(|v| v as f32 / scale))
+                .collect::<Result<_, _>>()?
+        }
+    };
+    let mono: Vec<f32> = samples
+        .chunks(channels)
+        .map(|f| f.iter().sum::<f32>() / channels as f32)
+        .collect();
+
+    let mut effect = voice::VoiceEffect::new(settings, spec.sample_rate);
+    let mut processed = Vec::new();
+    effect.process(&mono, &mut processed);
+
+    let out_spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: spec.sample_rate,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&output, out_spec)
+        .with_context(|| format!("failed to create {output}"))?;
+    for s in processed {
+        writer.write_sample((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)?;
+    }
+    writer.finalize()?;
+    println!("Wrote {output} ({})", settings.preset.label());
+    Ok(())
+}
+
 fn print_models(dir: String) -> Result<()> {
     let models = voice::discover_models(&dir)?;
     if models.is_empty() {
@@ -90,6 +195,7 @@ fn parse_run_args(mut args: impl Iterator<Item = String>) -> Result<EngineConfig
     let mut model_rate = None;
     let mut model_out_rate = None;
     let mut chunk_ms = None;
+    let (mut preset, mut pitch) = (None, None);
 
     while let Some(flag) = args.next() {
         let mut value = || args.next().with_context(|| format!("{flag} needs a value"));
@@ -103,6 +209,8 @@ fn parse_run_args(mut args: impl Iterator<Item = String>) -> Result<EngineConfig
             }
             "--chunk-ms" => chunk_ms = Some(value()?.parse().context("--chunk-ms")?),
             "--onnx-runtime" => config.onnx_runtime = Some(value()?.into()),
+            "--voice" => preset = Some(value()?),
+            "--pitch" => pitch = Some(value()?.parse().context("--pitch")?),
             other => bail!("unknown option: {other}"),
         }
     }
@@ -122,6 +230,7 @@ fn parse_run_args(mut args: impl Iterator<Item = String>) -> Result<EngineConfig
         bail!("--model-rate, --model-output-rate and --chunk-ms need --model");
     }
 
+    config.voice = voice_settings(preset, pitch)?;
     Ok(config)
 }
 
@@ -136,14 +245,44 @@ fn run(config: EngineConfig) -> Result<()> {
         info.output_device, info.output_rate
     );
     println!("Converter: {}", info.converter);
-    println!("Press Enter to stop.");
+    println!(
+        "Voice:     {}",
+        engine.voice().map(|v| v.preset.label()).unwrap_or("None")
+    );
+    println!("Type a voice name and press Enter to switch (`voices` lists them); press Enter on an empty line to stop.");
 
+    let engine = Arc::new(engine);
     let stop = Arc::new(AtomicBool::new(false));
     {
         let stop = stop.clone();
+        let engine = engine.clone();
         std::thread::spawn(move || {
             let mut line = String::new();
-            let _ = std::io::stdin().read_line(&mut line);
+            loop {
+                line.clear();
+                if std::io::stdin().read_line(&mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                let cmd = line.trim();
+                if cmd.is_empty() {
+                    break;
+                }
+                if cmd == "voices" {
+                    print_voices();
+                    continue;
+                }
+                match VoicePreset::from_id(cmd) {
+                    Some(preset) => {
+                        let pitch = engine.voice().map(|v| v.pitch_semitones).unwrap_or(0.0);
+                        engine.set_voice(Some(VoiceSettings {
+                            preset,
+                            pitch_semitones: pitch,
+                        }));
+                        println!("Voice: {}", preset.label());
+                    }
+                    None => println!("Unknown voice '{cmd}'. Type `voices` for the list."),
+                }
+            }
             stop.store(true, Ordering::Relaxed);
         });
     }
@@ -157,7 +296,10 @@ fn run(config: EngineConfig) -> Result<()> {
         );
     }
 
-    engine.stop();
+    match Arc::try_unwrap(engine) {
+        Ok(engine) => engine.stop(),
+        Err(engine) => drop(engine), // input thread still holds a handle; Drop stops audio
+    }
     Ok(())
 }
 
@@ -181,6 +323,23 @@ mod tests {
             (m.input_rate, m.output_rate, m.chunk_ms),
             (40_000, 40_000, 50)
         );
+    }
+
+    #[test]
+    fn parses_voice_options() {
+        let c = parse_run_args(args("--voice robot --pitch -3")).unwrap();
+        assert_eq!(
+            c.voice,
+            Some(VoiceSettings {
+                preset: VoicePreset::Robot,
+                pitch_semitones: -3.0
+            })
+        );
+        let c = parse_run_args(args("--pitch 5")).unwrap();
+        assert_eq!(c.voice.unwrap().preset, VoicePreset::Natural);
+        assert!(parse_run_args(args("--voice nope")).is_err());
+        assert!(parse_run_args(args("--pitch 30")).is_err());
+        assert!(parse_run_args(args("")).unwrap().voice.is_none());
     }
 
     #[test]

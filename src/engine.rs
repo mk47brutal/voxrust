@@ -6,8 +6,8 @@
 
 use crate::audio::{self, output::OutputCounters};
 use crate::voice::{
-    self, ConversionWorker, OnnxMonoConverter, PassthroughConverter, VoiceConverter, WorkerConfig,
-    WorkerCounters,
+    self, ConversionWorker, OnnxMonoConverter, PassthroughConverter, VoiceConverter, VoiceSettings,
+    WorkerConfig, WorkerCounters,
 };
 use anyhow::{Context, Result};
 use cpal::traits::DeviceTrait;
@@ -17,7 +17,7 @@ use std::path::PathBuf;
 use std::sync::{
     atomic::Ordering,
     mpsc::{self, Sender},
-    Arc,
+    Arc, Mutex,
 };
 use std::thread::JoinHandle;
 
@@ -34,6 +34,10 @@ pub struct EngineConfig {
     pub output_device: Option<String>,
     /// Voice model; `None` runs the passthrough converter.
     pub model: Option<ModelConfig>,
+    /// Built-in voice applied after the model (or to the raw microphone
+    /// when there is no model). Can be changed live with [`Engine::set_voice`].
+    #[serde(default)]
+    pub voice: Option<VoiceSettings>,
     /// Explicit path to `onnxruntime.dll`.
     pub onnx_runtime: Option<PathBuf>,
 }
@@ -93,6 +97,7 @@ pub struct EngineInfo {
 pub struct EngineStatus {
     pub running: bool,
     pub info: Option<EngineInfo>,
+    pub voice: Option<VoiceSettings>,
     pub input_level: f32,
     pub inference_ms: f32,
     pub buffered_ms: f32,
@@ -109,6 +114,7 @@ impl EngineStatus {
         Self {
             running: false,
             info: None,
+            voice: None,
             input_level: 0.0,
             inference_ms: 0.0,
             buffered_ms: 0.0,
@@ -123,6 +129,8 @@ impl EngineStatus {
 
 pub struct Engine {
     info: EngineInfo,
+    voice_tx: Mutex<Sender<Option<VoiceSettings>>>,
+    voice: Mutex<Option<VoiceSettings>>,
     worker_counters: Arc<WorkerCounters>,
     output_counters: Arc<OutputCounters>,
     stop_tx: Option<Sender<()>>,
@@ -137,12 +145,14 @@ impl Engine {
         let output_counters = Arc::new(OutputCounters::default());
         let (ready_tx, ready_rx) = mpsc::channel::<Result<EngineInfo>>();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let (voice_tx, voice_rx) = mpsc::channel::<Option<VoiceSettings>>();
+        let voice = config.voice;
 
         let wc = worker_counters.clone();
         let oc = output_counters.clone();
         let thread = std::thread::Builder::new()
             .name("voxrust-engine".into())
-            .spawn(move || match run_session(&config, wc, oc) {
+            .spawn(move || match run_session(&config, voice_rx, wc, oc) {
                 Ok((info, session)) => {
                     let _ = ready_tx.send(Ok(info));
                     // Hold the streams until asked to stop (or the Engine is dropped).
@@ -161,6 +171,8 @@ impl Engine {
 
         Ok(Self {
             info,
+            voice_tx: Mutex::new(voice_tx),
+            voice: Mutex::new(voice),
             worker_counters,
             output_counters,
             stop_tx: Some(stop_tx),
@@ -170,6 +182,20 @@ impl Engine {
 
     pub fn info(&self) -> &EngineInfo {
         &self.info
+    }
+
+    /// Switches the built-in voice without restarting audio.
+    pub fn set_voice(&self, voice: Option<VoiceSettings>) {
+        if let Ok(tx) = self.voice_tx.lock() {
+            let _ = tx.send(voice);
+        }
+        if let Ok(mut current) = self.voice.lock() {
+            *current = voice;
+        }
+    }
+
+    pub fn voice(&self) -> Option<VoiceSettings> {
+        self.voice.lock().ok().and_then(|v| *v)
     }
 
     pub fn status(&self) -> EngineStatus {
@@ -184,6 +210,7 @@ impl Engine {
         EngineStatus {
             running: true,
             info: Some(self.info.clone()),
+            voice: self.voice(),
             input_level: w.input_peak(),
             inference_ms,
             buffered_ms,
@@ -227,6 +254,7 @@ struct Session {
 
 fn run_session(
     config: &EngineConfig,
+    voice_rx: mpsc::Receiver<Option<VoiceSettings>>,
     worker_counters: Arc<WorkerCounters>,
     output_counters: Arc<OutputCounters>,
 ) -> Result<(EngineInfo, Session)> {
@@ -283,10 +311,23 @@ fn run_session(
 
     let output_session = audio::start_output(&output, consumer, output_counters)?;
     let (capture, blocks) = audio::start_capture(&input)?;
-    let worker =
-        ConversionWorker::start(blocks, producer, converter, worker_config, worker_counters)?;
+    let worker = ConversionWorker::start(
+        blocks,
+        producer,
+        converter,
+        config.voice,
+        voice_rx,
+        worker_config,
+        worker_counters,
+    )?;
 
     let block_ms = audio::BLOCK_SAMPLES as f32 * 1000.0 / input_rate as f32;
+    // A pitch-shifting voice adds about half its 40 ms window.
+    let voice_ms = config
+        .voice
+        .filter(|v| !v.is_neutral())
+        .map(|_| 20.0)
+        .unwrap_or(0.0);
     let chunk_ms = if chunk == 0 {
         0.0
     } else {
@@ -298,7 +339,7 @@ fn run_session(
         input_rate,
         output_rate,
         converter: converter_name,
-        base_latency_ms: block_ms + chunk_ms,
+        base_latency_ms: block_ms + chunk_ms + voice_ms,
     };
 
     tracing::info!(?info, "engine started");

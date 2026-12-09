@@ -41,6 +41,7 @@ Other applications
 - [x] Local ONNX model backend (generic `[1, samples]` → `[1, samples]` models)
 - [x] Latency/CPU monitoring (input level, inference time, buffering, drops, underruns)
 - [x] Desktop UI wired to the engine
+- [x] Built-in voice changer presets with live switching and a pitch slider
 - [ ] Model adapters for real voice-conversion graphs (pitch, speaker embedding inputs)
 - [ ] Voice-profile import and management
 - [ ] Built-in Windows virtual microphone (today: route output to a virtual cable)
@@ -62,6 +63,31 @@ Command-line host:
 cargo run --release -- devices
 cargo run --release -- run --output "CABLE Input (VB-Audio Virtual Cable)"
 cargo run --release -- run --model models\voice.onnx --model-rate 16000 --chunk-ms 20
+```
+
+### Built-in voices
+
+No model needed. Pick a voice in the app (it switches instantly while a session runs) and fine-tune with the pitch slider (±12 semitones).
+
+| Voice | Effect |
+| --- | --- |
+| Natural | Your voice; use the pitch slider alone |
+| Deep | −5 semitones with extra low end |
+| Chipmunk | +8 semitones |
+| Robot | Ring modulation and a metallic comb filter |
+| Monster | −9 semitones, darkened and distorted |
+| Alien | +4 semitones with a wobbling vibrato |
+| Radio | Narrow walkie-talkie band with grit |
+| Cave | Long, darkening echo |
+
+Voices are plain DSP, so they use almost no CPU. Pitch-shifting voices add about 20 ms of latency. With an ONNX model selected, the voice is applied to the model's output.
+
+From the command line:
+
+```powershell
+cargo run --release -- voices
+cargo run --release -- run --voice robot --pitch -2      # type another voice name + Enter to switch
+cargo run --release -- render in.wav out.wav --voice monster
 ```
 
 ### Using the converted voice in other apps

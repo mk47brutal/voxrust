@@ -14,6 +14,7 @@
       <nav class="nav">
         <a class="nav-item active" href="#overview">Overview</a>
         <a class="nav-item" href="#audio">Audio</a>
+        <a class="nav-item" href="#voices">Voices</a>
         <a class="nav-item" href="#models">Models</a>
         <a class="nav-item" href="#session">Session</a>
       </nav>
@@ -67,6 +68,20 @@
             </div>
           </section>
         </div>
+        <section class="panel voices-panel" id="voices">
+          <div class="panel-header">
+            <div><p class="eyebrow">Voice changer</p><h3>Voices</h3></div>
+            <span class="badge badge-muted" id="voiceBadge">Natural</span>
+          </div>
+          <div class="voice-grid" id="voiceGrid" role="radiogroup" aria-label="Voice"></div>
+          <div class="pitch-row">
+            <label for="pitch">Pitch</label>
+            <input id="pitch" type="range" min="-12" max="12" step="0.5" value="0">
+            <output id="pitchValue" for="pitch">0 st</output>
+            <button class="button button-secondary button-small" id="pitchReset" type="button">Reset</button>
+          </div>
+          <p class="hint pitch-hint">Voices switch instantly while a session runs. With a model selected, the voice is applied to the model's output.</p>
+        </section>
         <section class="panel session-panel" id="session">
           <div class="panel-header"><div><p class="eyebrow">Session</p><h3 id="sessionTitle">Not running</h3></div><span class="status" id="sessionStatus">Idle</span></div>
           <div class="session-line">

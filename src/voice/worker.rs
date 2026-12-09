@@ -1,5 +1,5 @@
 use crate::audio::StreamResampler;
-use crate::voice::VoiceConverter;
+use crate::voice::{VoiceConverter, VoiceEffect, VoiceSettings};
 use anyhow::Result;
 use ringbuf::{
     traits::{Observer, Producer},
@@ -7,7 +7,7 @@ use ringbuf::{
 };
 use std::sync::{
     atomic::{AtomicU32, AtomicU64, Ordering},
-    mpsc::Receiver,
+    mpsc::{Receiver, TryRecvError},
     Arc,
 };
 use std::thread::{self, JoinHandle};
@@ -55,21 +55,38 @@ pub struct ConversionWorker {
 
 impl ConversionWorker {
     /// Spawns the inference thread. It runs until `input`'s sender is dropped
-    /// (capture stopped) and then exits.
+    /// (capture stopped) and then exits. Voice changes sent on `voice_rx`
+    /// take effect at the next block.
     pub fn start(
         input: Receiver<Vec<f32>>,
         sink: HeapProd<f32>,
         converter: Box<dyn VoiceConverter>,
+        voice: Option<VoiceSettings>,
+        voice_rx: Receiver<Option<VoiceSettings>>,
         config: WorkerConfig,
         counters: Arc<WorkerCounters>,
     ) -> Result<Self> {
         let mut pipeline = Pipeline::new(converter, config, counters)?;
+        pipeline.set_voice(voice);
+        let mut voice_rx = Some(voice_rx);
         let mut sink = sink;
 
         let handle = thread::Builder::new()
             .name("voxrust-inference".into())
             .spawn(move || {
                 while let Ok(block) = input.recv() {
+                    if let Some(rx) = voice_rx.as_ref() {
+                        loop {
+                            match rx.try_recv() {
+                                Ok(voice) => pipeline.set_voice(voice),
+                                Err(TryRecvError::Empty) => break,
+                                Err(TryRecvError::Disconnected) => {
+                                    voice_rx = None;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     pipeline.process_block(&block, &mut sink);
                 }
                 tracing::debug!("conversion worker stopped");
@@ -103,6 +120,9 @@ pub(crate) struct Pipeline {
     counters: Arc<WorkerCounters>,
     to_model: StreamResampler,
     from_model: StreamResampler,
+    /// Built-in voice, applied to the converter's output at its rate.
+    effect: Option<VoiceEffect>,
+    effect_out: Vec<f32>,
     model_in: Vec<f32>,
     model_out: Vec<f32>,
     resampled: Vec<f32>,
@@ -120,10 +140,20 @@ impl Pipeline {
             from_model: StreamResampler::new(config.model_output_rate, config.output_rate)?,
             config,
             counters,
+            effect: None,
+            effect_out: Vec::new(),
             model_in: Vec::new(),
             model_out: Vec::new(),
             resampled: Vec::new(),
         })
+    }
+
+    /// Replaces the built-in voice. `None` (or a neutral setting) disables it.
+    pub(crate) fn set_voice(&mut self, voice: Option<VoiceSettings>) {
+        self.effect = voice
+            .filter(|v| !v.is_neutral())
+            .map(|v| VoiceEffect::new(v, self.config.model_output_rate));
+        tracing::info!(?voice, "voice changed");
     }
 
     pub(crate) fn process_block<P>(&mut self, block: &[f32], sink: &mut P)
@@ -162,11 +192,16 @@ impl Pipeline {
                 continue;
             }
 
+            let converted = match self.effect.as_mut() {
+                Some(effect) => {
+                    effect.process(&self.model_out, &mut self.effect_out);
+                    &self.effect_out
+                }
+                None => &self.model_out,
+            };
+
             self.resampled.clear();
-            if let Err(err) = self
-                .from_model
-                .process(&self.model_out, &mut self.resampled)
-            {
+            if let Err(err) = self.from_model.process(converted, &mut self.resampled) {
                 self.fail(err);
                 continue;
             }
@@ -289,6 +324,35 @@ mod tests {
         let n = std::iter::from_fn(|| cons.try_pop()).count();
         // One second in -> roughly one second out at 44.1 kHz, minus filter delay.
         assert!((40_000..=44_100).contains(&n), "got {n}");
+    }
+
+    #[test]
+    fn voice_can_be_switched_between_blocks() {
+        use crate::voice::VoicePreset;
+        let (mut prod, mut cons) = HeapRb::<f32>::new(48_000).split();
+        let counters = Arc::new(WorkerCounters::default());
+        let mut p = Pipeline::new(
+            Box::new(PassthroughConverter),
+            config(48_000, 48_000, 48_000, 0),
+            counters,
+        )
+        .unwrap();
+        let block = [0.3f32; 480];
+
+        p.process_block(&block, &mut prod);
+        let plain: Vec<f32> = std::iter::from_fn(|| cons.try_pop()).collect();
+        assert_eq!(plain, block);
+
+        p.set_voice(Some(VoiceSettings::new(VoicePreset::Radio)));
+        p.process_block(&block, &mut prod);
+        let radio: Vec<f32> = std::iter::from_fn(|| cons.try_pop()).collect();
+        assert_eq!(radio.len(), block.len());
+        assert_ne!(radio, block, "radio should change the signal");
+
+        p.set_voice(Some(VoiceSettings::new(VoicePreset::Natural)));
+        p.process_block(&block, &mut prod);
+        let back: Vec<f32> = std::iter::from_fn(|| cons.try_pop()).collect();
+        assert_eq!(back, block, "neutral voice is a bypass");
     }
 
     #[test]
