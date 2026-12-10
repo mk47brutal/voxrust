@@ -6,16 +6,24 @@
 //! formants can then move independently, which is what makes a voice sound
 //! like a different gender or age instead of a sped-up recording.
 //!
-//! Latency is one analysis window (about 32 ms).
+//! Pitch uses phase-locked peak shifting (Laroche & Dolson, 1999): every
+//! spectral peak is moved as a whole region, keeping its shape and the
+//! phase relations inside it, and its phase is rotated at exactly the
+//! shifted frequency. That keeps frames coherent, which avoids the
+//! "phasey"/metallic sound and level loss of a plain phase vocoder. An optional breath
+//! component adds envelope-shaped noise for airy or hoarse voices.
+//!
+//! Latency is about 30 ms.
 
 use realfft::{num_complex::Complex, ComplexToReal, RealFftPlanner, RealToComplex};
 use std::f32::consts::TAU;
 use std::sync::Arc;
 
-/// Analysis window length in seconds.
-const WINDOW_SECS: f32 = 0.032;
-/// Frames overlap 4x.
-const OVERLAP: usize = 4;
+/// Analysis window length in seconds. Long enough to resolve the
+/// harmonics of low male voices.
+const WINDOW_SECS: f32 = 0.034;
+/// Frames overlap 8x: smoother parameter changes and less phasiness.
+const OVERLAP: usize = 8;
 /// Cepstral cut-off: keeps envelope detail coarser than 1.2 ms, which is
 /// below the pitch period of any voice (≤ 800 Hz).
 const LIFTER_SECS: f32 = 0.0012;
@@ -24,6 +32,7 @@ pub struct SpectralShifter {
     n: usize,
     hop: usize,
     lifter: usize,
+    sample_rate: f32,
     window: Vec<f32>,
     fft: Arc<dyn RealToComplex<f32>>,
     ifft: Arc<dyn ComplexToReal<f32>>,
@@ -32,7 +41,13 @@ pub struct SpectralShifter {
     out_accum: Vec<f32>,
     fifo_pos: usize,
     last_phase: Vec<f32>,
-    sum_phase: Vec<f32>,
+    ana_phase: Vec<f32>,
+    out_phase: Vec<f32>,
+    rot: Vec<f32>,
+    prev_rot: Vec<f32>,
+    peaks: Vec<usize>,
+    rng: u32,
+    breath: f32,
     // Scratch buffers.
     time: Vec<f32>,
     spec: Vec<Complex<f32>>,
@@ -40,7 +55,7 @@ pub struct SpectralShifter {
     freq: Vec<f32>,
     env: Vec<f32>,
     new_mag: Vec<f32>,
-    new_freq: Vec<f32>,
+    excitation: Vec<f32>,
     cep_time: Vec<f32>,
     cep_spec: Vec<Complex<f32>>,
     scratch_f: Vec<Complex<f32>>,
@@ -70,6 +85,7 @@ impl SpectralShifter {
         Self {
             n,
             hop,
+            sample_rate: sr,
             lifter: ((sr * LIFTER_SECS) as usize).clamp(8, n / 4),
             window,
             fft,
@@ -79,14 +95,20 @@ impl SpectralShifter {
             out_accum: vec![0.0; 2 * n],
             fifo_pos: n - hop,
             last_phase: vec![0.0; bins],
-            sum_phase: vec![0.0; bins],
+            ana_phase: vec![0.0; bins],
+            out_phase: vec![0.0; bins],
+            rot: vec![0.0; bins],
+            prev_rot: vec![0.0; bins],
+            peaks: Vec::with_capacity(bins / 2),
+            rng: 0x1234_5678,
+            breath: 0.0,
             time: vec![0.0; n],
             spec: vec![Complex::default(); bins],
             mag: vec![0.0; bins],
             freq: vec![0.0; bins],
             env: vec![0.0; bins],
             new_mag: vec![0.0; bins],
-            new_freq: vec![0.0; bins],
+            excitation: vec![0.0; bins],
             cep_time: vec![0.0; n],
             cep_spec: vec![Complex::default(); bins],
             scratch_f,
@@ -107,6 +129,20 @@ impl SpectralShifter {
     pub fn set_params(&mut self, pitch: f32, formant: f32) {
         self.pitch = pitch.clamp(0.25, 4.0);
         self.formant = formant.clamp(0.5, 2.0);
+    }
+
+    /// Amount of envelope-shaped breath noise added above ~1 kHz (0..1).
+    pub fn set_breath(&mut self, amount: f32) {
+        self.breath = amount.clamp(0.0, 1.0);
+    }
+
+    #[inline]
+    fn noise(&mut self) -> f32 {
+        // xorshift32, uniform in [0, 1).
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 17;
+        self.rng ^= self.rng << 5;
+        (self.rng >> 8) as f32 / (1u32 << 24) as f32
     }
 
     #[inline]
@@ -140,6 +176,7 @@ impl SpectralShifter {
             let c = self.spec[k];
             self.mag[k] = c.norm();
             let phase = c.im.atan2(c.re);
+            self.ana_phase[k] = phase;
             let mut delta = phase - self.last_phase[k] - k as f32 * expected;
             self.last_phase[k] = phase;
             delta -= TAU * (delta / TAU).round();
@@ -173,24 +210,80 @@ impl SpectralShifter {
             self.env[k] = self.cep_spec[k].re.exp().max(1e-9);
         }
 
-        // --- Shift harmonics (pitch) and envelope (formants) ---
-        self.new_mag.iter_mut().for_each(|m| *m = 0.0);
-        self.new_freq.iter_mut().for_each(|f| *f = 0.0);
+        // --- Shift harmonics (pitch): move each peak region as a block ---
         let pitch = self.pitch;
+        self.new_mag.iter_mut().for_each(|m| *m = 0.0);
+        self.out_phase.iter_mut().for_each(|p| *p = 0.0);
+        self.rot.iter_mut().for_each(|r| *r = 0.0);
+
+        // Peaks of the flattened (envelope-free) spectrum.
         for k in 0..bins {
-            let target = (k as f32 * pitch).round() as usize;
-            if target < bins {
-                // Flatten by the source envelope; keep the louder partial.
-                let excitation = self.mag[k] / self.env[k];
-                if excitation > self.new_mag[target] {
-                    self.new_mag[target] = excitation;
-                    self.new_freq[target] = self.freq[k] * pitch;
-                }
+            self.excitation[k] = self.mag[k] / self.env[k];
+        }
+        let floor = self.excitation.iter().fold(0.0f32, |m, &v| m.max(v)) * 1e-3;
+        self.peaks.clear();
+        for k in 1..bins - 1 {
+            let v = self.excitation[k];
+            let l2 = if k >= 2 { self.excitation[k - 2] } else { 0.0 };
+            let r2 = if k + 2 < bins {
+                self.excitation[k + 2]
+            } else {
+                0.0
+            };
+            if v > floor
+                && v > self.excitation[k - 1]
+                && v >= self.excitation[k + 1]
+                && v > l2
+                && v >= r2
+            {
+                self.peaks.push(k);
             }
         }
+
+        if (pitch - 1.0).abs() < 1e-4 || self.peaks.is_empty() {
+            // Unshifted (or no tonal content): keep the analysis spectrum.
+            for k in 0..bins {
+                self.new_mag[k] = self.excitation[k];
+                self.out_phase[k] = self.ana_phase[k];
+            }
+        } else {
+            let mut start = 0usize;
+            for (i, &p) in self.peaks.iter().enumerate() {
+                let end = match self.peaks.get(i + 1) {
+                    Some(&next) => (p + next) / 2,
+                    None => bins - 1,
+                };
+                // Exact shifted frequency of this peak, in bins.
+                let shift_bins = self.freq[p] * (pitch - 1.0);
+                let offset = shift_bins.round() as isize;
+                let target = p as isize + offset;
+                if target > 0 && (target as usize) < bins {
+                    // Phase rotation advances by the frequency shift each hop,
+                    // continuing from whatever this output peak did last frame.
+                    let rot =
+                        (self.prev_rot[target as usize] + shift_bins * TAU / osamp).rem_euclid(TAU);
+                    for k in start..=end {
+                        let t = k as isize + offset;
+                        if t < 0 || t as usize >= bins {
+                            continue;
+                        }
+                        let t = t as usize;
+                        let m = self.excitation[k];
+                        if m > self.new_mag[t] {
+                            self.new_mag[t] = m;
+                            self.out_phase[t] = self.ana_phase[k] + rot;
+                            self.rot[t] = rot;
+                        }
+                    }
+                }
+                start = end + 1;
+            }
+        }
+        std::mem::swap(&mut self.rot, &mut self.prev_rot);
+
+        // --- Apply the (possibly stretched) envelope: formants ---
         let formant = self.formant;
         for k in 0..bins {
-            // New envelope: the old one stretched by `formant`.
             let src = k as f32 / formant;
             let i0 = src.floor() as usize;
             let env = if i0 + 1 < bins {
@@ -214,10 +307,19 @@ impl SpectralShifter {
 
         // --- Synthesis ---
         for k in 0..bins {
-            self.sum_phase[k] += self.new_freq[k] * TAU / osamp;
-            self.sum_phase[k] = self.sum_phase[k].rem_euclid(TAU);
-            let (s, c) = self.sum_phase[k].sin_cos();
+            let (s, c) = self.out_phase[k].sin_cos();
             self.spec[k] = Complex::new(self.new_mag[k] * c, self.new_mag[k] * s);
+        }
+        // Breath: envelope-shaped noise with random phase.
+        if self.breath > 0.0 {
+            let start = (1000.0 * n as f32 / self.sample_rate) as usize;
+            for k in start..bins {
+                let src = k as f32 / self.formant;
+                let i0 = (src as usize).min(bins - 1);
+                let amp = self.breath * self.env[i0] * gain * 0.5 * self.noise();
+                let (s, c) = (self.noise() * TAU).sin_cos();
+                self.spec[k] += Complex::new(amp * c, amp * s);
+            }
         }
         self.spec[0].im = 0.0;
         self.spec[bins - 1].im = 0.0;
@@ -225,8 +327,8 @@ impl SpectralShifter {
             .ifft
             .process_with_scratch(&mut self.spec, &mut self.time, &mut self.scratch_i);
 
-        // Hann analysis + synthesis at 4x overlap sums to 1.5.
-        let norm = 1.0 / (n as f32 * 1.5);
+        // Hann analysis + synthesis windows overlap-add to 3/8 * OVERLAP.
+        let norm = 1.0 / (n as f32 * 0.375 * OVERLAP as f32);
         for i in 0..n {
             self.out_accum[i] += self.time[i] * self.window[i] * norm;
         }

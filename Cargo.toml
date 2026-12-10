@@ -1,6 +1,6 @@
 [package]
 name = "voxrust"
-version = "0.1.3"
+version = "0.1.4"
 edition = "2021"
 description = "Local, real-time voice conversion and virtual microphone host for Windows"
 license = "MIT"

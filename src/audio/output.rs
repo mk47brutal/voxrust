@@ -69,10 +69,12 @@ where
     T: SizedSample + FromSample<f32>,
 {
     let channels = config.channels as usize;
+    let mut gate = PlaybackGate::new(config.sample_rate.0);
     Ok(device.build_output_stream(
         config,
         move |data: &mut [T], _| {
-            let underruns = fill_interleaved(data, channels, || source.try_pop());
+            let available = source.occupied_len();
+            let underruns = gate.fill(data, channels, available, || source.try_pop());
             if underruns > 0 {
                 counters
                     .underrun_frames
@@ -87,26 +89,93 @@ where
     )?)
 }
 
-/// Fills an interleaved buffer from a mono source. Returns how many frames
-/// had no sample available and were filled with silence.
-pub(crate) fn fill_interleaved<T>(
-    data: &mut [T],
-    channels: usize,
-    mut next: impl FnMut() -> Option<f32>,
-) -> usize
-where
-    T: SizedSample + FromSample<f32>,
-{
-    let mut underruns = 0;
-    for frame in data.chunks_mut(channels.max(1)) {
-        let sample = next().unwrap_or_else(|| {
-            underruns += 1;
-            0.0
-        });
-        let value = T::from_sample(sample.clamp(-1.0, 1.0));
-        frame.iter_mut().for_each(|s| *s = value);
+/// Jitter buffer for the output callback.
+///
+/// Audio arrives from the worker in blocks while the device pulls at its
+/// own pace, so playing the instant a sample exists makes the buffer run
+/// dry on tiny timing differences, which you hear as crackles. The gate
+/// waits until `prefill` samples are queued before playing, re-primes after
+/// running dry, fades in after each wait, and decays the last sample
+/// instead of jumping to zero when it runs out.
+pub(crate) struct PlaybackGate {
+    prefill: usize,
+    primed: bool,
+    fade_in: usize,
+    fade_len: usize,
+    last: f32,
+}
+
+impl PlaybackGate {
+    /// Prefill of 20 ms at `sample_rate`.
+    pub(crate) fn new(sample_rate: u32) -> Self {
+        Self::with_prefill(
+            (sample_rate as usize * 20) / 1000,
+            (sample_rate as usize * 3) / 1000,
+        )
     }
-    underruns
+
+    pub(crate) fn with_prefill(prefill: usize, fade_len: usize) -> Self {
+        Self {
+            prefill: prefill.max(1),
+            primed: false,
+            fade_in: 0,
+            fade_len: fade_len.max(1),
+            last: 0.0,
+        }
+    }
+
+    /// Fills `data` (interleaved, `channels` wide). `available` is how many
+    /// samples are queued. Returns frames that had to be played as silence
+    /// while the stream was supposed to be playing (true underruns).
+    pub(crate) fn fill<T>(
+        &mut self,
+        data: &mut [T],
+        channels: usize,
+        available: usize,
+        mut next: impl FnMut() -> Option<f32>,
+    ) -> usize
+    where
+        T: SizedSample + FromSample<f32>,
+    {
+        if !self.primed && available >= self.prefill {
+            self.primed = true;
+            self.fade_in = 0;
+        }
+        let mut underruns = 0;
+        for frame in data.chunks_mut(channels.max(1)) {
+            let sample = if self.primed {
+                match next() {
+                    Some(s) => {
+                        let s = if self.fade_in < self.fade_len {
+                            self.fade_in += 1;
+                            s * self.fade_in as f32 / self.fade_len as f32
+                        } else {
+                            s
+                        };
+                        self.last = s;
+                        s
+                    }
+                    None => {
+                        // Ran dry: wait for a fresh prefill.
+                        self.primed = false;
+                        underruns += 1;
+                        self.decay()
+                    }
+                }
+            } else {
+                self.decay()
+            };
+            let value = T::from_sample(sample.clamp(-1.0, 1.0));
+            frame.iter_mut().for_each(|s| *s = value);
+        }
+        underruns
+    }
+
+    #[inline]
+    fn decay(&mut self) -> f32 {
+        self.last *= 0.97;
+        self.last
+    }
 }
 
 #[cfg(test)]
@@ -114,18 +183,65 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fill_duplicates_mono_and_counts_underruns() {
+    fn gate_duplicates_mono_to_all_channels() {
+        let mut gate = PlaybackGate::with_prefill(1, 1);
         let mut src = vec![0.5f32, -0.5].into_iter();
-        let mut out = [9.0f32; 6];
-        let underruns = fill_interleaved(&mut out, 2, || src.next());
-        assert_eq!(out, [0.5, 0.5, -0.5, -0.5, 0.0, 0.0]);
-        assert_eq!(underruns, 1);
+        let mut out = [9.0f32; 4];
+        let underruns = gate.fill(&mut out, 2, 2, || src.next());
+        assert_eq!(out, [0.5, 0.5, -0.5, -0.5]);
+        assert_eq!(underruns, 0);
     }
 
     #[test]
-    fn fill_converts_to_integer_formats() {
+    fn gate_waits_for_prefill_then_plays() {
+        let mut gate = PlaybackGate::with_prefill(4, 1);
+        let mut out = [9.0f32; 3];
+        // Only 2 queued: stays silent and does not consume.
+        let mut src = vec![0.5f32, 0.5].into_iter();
+        let u = gate.fill(&mut out, 1, 2, || src.next());
+        assert_eq!(out, [0.0, 0.0, 0.0]);
+        assert_eq!(u, 0);
+        assert_eq!(src.len(), 2);
+
+        // 6 queued: plays them.
+        let mut src = vec![0.1f32, 0.2, 0.3, 0.4, 0.5, 0.6].into_iter();
+        let mut out = [0.0f32; 4];
+        gate.fill(&mut out, 1, 6, || src.next());
+        assert_eq!(out, [0.1, 0.2, 0.3, 0.4]);
+    }
+
+    #[test]
+    fn gate_reprimes_and_decays_instead_of_clicking() {
+        let mut gate = PlaybackGate::with_prefill(1, 1);
+        let mut src = vec![0.8f32].into_iter();
+        let mut out = [0.0f32; 4];
+        let u = gate.fill(&mut out, 1, 1, || src.next());
+        assert_eq!(out[0], 0.8);
+        assert_eq!(u, 1);
+        // After running dry the output decays smoothly, not a jump to 0.
+        assert!(out[1] > 0.7 && out[1] < 0.8, "{:?}", out);
+        assert!(out[3] < out[2]);
+        // And it waits for a new prefill before playing again.
+        let mut out = [0.0f32; 2];
+        let mut src = vec![0.5f32].into_iter();
+        gate.fill(&mut out, 1, 0, || src.next());
+        assert_eq!(src.len(), 1);
+    }
+
+    #[test]
+    fn gate_fades_in_after_priming() {
+        let mut gate = PlaybackGate::with_prefill(1, 4);
+        let mut src = std::iter::repeat(1.0f32);
+        let mut out = [0.0f32; 6];
+        gate.fill(&mut out, 1, 100, || src.next());
+        assert_eq!(out, [0.25, 0.5, 0.75, 1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn gate_converts_to_integer_formats() {
+        let mut gate = PlaybackGate::with_prefill(1, 1);
         let mut out = [0i16; 1];
-        fill_interleaved(&mut out, 1, || Some(1.0));
+        gate.fill(&mut out, 1, 1, || Some(1.0));
         assert_eq!(out[0], i16::MAX);
     }
 }

@@ -73,10 +73,12 @@ No model needed. Pick a voice in the app (it switches instantly while a session 
 | Voice | Effect |
 | --- | --- |
 | Natural | Your voice; use the sliders alone |
-| Girl | +6 semitones pitch, formants raised ~18% (shorter vocal tract) |
-| Boy | −5 semitones pitch, formants lowered ~12% |
-| Child | +9 semitones pitch, formants raised ~30% |
-| Old | −2 semitones, slightly lower formants, shaky vibrato and tremolo |
+| Girl | Young girl, ~255 Hz, bright and light |
+| Woman | Adult woman, ~210 Hz, natural female tone with a touch of air |
+| Boy | Young boy or teen, ~165 Hz |
+| Child | Small kid, ~290 Hz, tiny vocal tract |
+| Old Woman | Grandma, ~195 Hz: tremor, irregular pitch and loudness, breathy and thin |
+| Old Man | Grandpa, ~125 Hz: tremor, jitter, hoarse breath, thin tone |
 | Deep | −5 semitones with extra low end |
 | Chipmunk | +8 semitones |
 | Robot | Ring modulation and a metallic comb filter |
@@ -85,7 +87,7 @@ No model needed. Pick a voice in the app (it switches instantly while a session 
 | Radio | Narrow walkie-talkie band with grit |
 | Cave | Long, darkening echo |
 
-Voices are plain DSP, so they use almost no CPU (about 1% of one core). Pitch-only voices add about 20 ms of latency. Girl, Boy, Child, Old and any formant change use a spectral shifter that moves pitch and formants separately, which adds about 24 ms. Pitch alone makes a voice sound sped up; formants are what make it sound like a different person. The presets assume an adult male voice, so if you have a higher voice, lower Pitch and Formant for Girl, or use Boy as is. With an ONNX model selected, the voice is applied to the model's output.
+Voices are plain DSP, so they use almost no CPU (a few percent of one core). Every voice that changes pitch or formants uses a phase-locked spectral shifter (Laroche–Dolson peak shifting), which moves pitch and formants separately without the warble or metallic sound of simpler shifters; it adds about 30 ms of latency. Playback keeps a 20 ms jitter buffer so timing hiccups don't crackle, and switching voices crossfades over 40 ms. Pitch alone makes a voice sound sped up; formants are what make it sound like a different person. **Person voices adapt to you.** Girl, Woman, Boy, Child, Old Woman and Old Man listen to your average pitch as you talk and aim at the target above, adjusting the formants for your vocal-tract size too. A man or a woman can pick Woman and get a woman's voice, and a woman using Woman sounds almost unchanged. Your own intonation is kept, because only the average is moved. The Pitch and Formant sliders fine-tune on top.
 
 From the command line:
 

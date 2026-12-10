@@ -7,7 +7,7 @@
 
 use super::spectral::SpectralShifter;
 use serde::{Deserialize, Serialize};
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::TAU;
 
 /// A built-in voice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -16,8 +16,10 @@ pub enum VoicePreset {
     /// No effect (the pitch and formant sliders still apply).
     Natural,
     Girl,
+    Woman,
     Boy,
     Child,
+    OldWoman,
     Old,
     Deep,
     Chipmunk,
@@ -29,11 +31,13 @@ pub enum VoicePreset {
 }
 
 impl VoicePreset {
-    pub const ALL: [VoicePreset; 12] = [
+    pub const ALL: [VoicePreset; 14] = [
         VoicePreset::Natural,
         VoicePreset::Girl,
+        VoicePreset::Woman,
         VoicePreset::Boy,
         VoicePreset::Child,
+        VoicePreset::OldWoman,
         VoicePreset::Old,
         VoicePreset::Deep,
         VoicePreset::Chipmunk,
@@ -48,6 +52,8 @@ impl VoicePreset {
         match self {
             VoicePreset::Natural => "natural",
             VoicePreset::Girl => "girl",
+            VoicePreset::Woman => "woman",
+            VoicePreset::OldWoman => "oldWoman",
             VoicePreset::Boy => "boy",
             VoicePreset::Child => "child",
             VoicePreset::Old => "old",
@@ -65,9 +71,11 @@ impl VoicePreset {
         match self {
             VoicePreset::Natural => "Natural",
             VoicePreset::Girl => "Girl",
+            VoicePreset::Woman => "Woman",
+            VoicePreset::OldWoman => "Old Woman",
             VoicePreset::Boy => "Boy",
             VoicePreset::Child => "Child",
-            VoicePreset::Old => "Old",
+            VoicePreset::Old => "Old Man",
             VoicePreset::Deep => "Deep",
             VoicePreset::Chipmunk => "Chipmunk",
             VoicePreset::Robot => "Robot",
@@ -81,10 +89,12 @@ impl VoicePreset {
     pub fn description(self) -> &'static str {
         match self {
             VoicePreset::Natural => "Your own voice, with optional pitch and formant.",
-            VoicePreset::Girl => "Feminine voice: higher pitch, brighter tone.",
-            VoicePreset::Boy => "Masculine voice: lower pitch, fuller tone.",
-            VoicePreset::Child => "Small kid: high pitch, small vocal tract.",
-            VoicePreset::Old => "Elderly: lower, thinner and shaky.",
+            VoicePreset::Girl => "Young girl: high, light and bright.",
+            VoicePreset::Woman => "Adult woman: natural female pitch and tone.",
+            VoicePreset::OldWoman => "Grandma: shaky, breathy and thin.",
+            VoicePreset::Boy => "Young boy or teen: a bit higher and smaller.",
+            VoicePreset::Child => "Small kid: high pitch and a tiny voice.",
+            VoicePreset::Old => "Grandpa: shaky, hoarse and thin.",
             VoicePreset::Deep => "Lower, heavier voice.",
             VoicePreset::Chipmunk => "High and squeaky.",
             VoicePreset::Robot => "Metallic, monotone machine.",
@@ -95,10 +105,34 @@ impl VoicePreset {
         }
     }
 
+    /// Accepts ids case-insensitively, ignoring `-`, `_` and spaces
+    /// (`old-woman`, `Old Woman`, `oldWoman` all work).
     pub fn from_id(id: &str) -> Option<Self> {
+        let norm = |s: &str| {
+            s.chars()
+                .filter(|c| !matches!(c, '-' | '_' | ' '))
+                .flat_map(char::to_lowercase)
+                .collect::<String>()
+        };
+        let wanted = norm(id);
         Self::ALL
             .into_iter()
-            .find(|p| p.id().eq_ignore_ascii_case(id))
+            .find(|p| norm(p.id()) == wanted || norm(p.label()) == wanted)
+    }
+
+    /// For voices of a kind of person: the target pitch (Hz) and formant
+    /// position (semitones relative to an adult male). These adapt to the
+    /// speaker, so they sound right whoever talks.
+    pub fn person_target(self) -> Option<(f32, f32)> {
+        match self {
+            VoicePreset::Girl => Some((255.0, 3.8)),
+            VoicePreset::Woman => Some((210.0, 3.0)),
+            VoicePreset::Boy => Some((165.0, 2.0)),
+            VoicePreset::Child => Some((290.0, 4.8)),
+            VoicePreset::OldWoman => Some((195.0, 2.4)),
+            VoicePreset::Old => Some((125.0, -0.4)),
+            _ => None,
+        }
     }
 }
 
@@ -132,36 +166,40 @@ impl VoiceSettings {
             && self.formant_semitones.abs() < 0.01
     }
 
-    /// The preset's built-in (pitch, formant) shift in semitones.
+    /// Fixed (pitch, formant) shift in semitones for character voices,
+    /// which move formants along with pitch (cartoonish). Person voices use
+    /// [`VoicePreset::person_target`] instead and adapt to the speaker.
     pub fn preset_shift(&self) -> (f32, f32) {
         match self.preset {
-            VoicePreset::Girl => (6.0, 2.8),
-            VoicePreset::Boy => (-5.0, -2.2),
-            VoicePreset::Child => (9.0, 4.5),
-            VoicePreset::Old => (-2.0, -0.8),
-            VoicePreset::Deep => (-5.0, 0.0),
-            VoicePreset::Chipmunk => (8.0, 0.0),
-            VoicePreset::Monster => (-9.0, 0.0),
-            VoicePreset::Alien => (4.0, 0.0),
+            VoicePreset::Deep => (-5.0, -2.5),
+            VoicePreset::Chipmunk => (8.0, 6.0),
+            VoicePreset::Monster => (-9.0, -4.0),
+            VoicePreset::Alien => (4.0, 3.0),
             _ => (0.0, 0.0),
         }
     }
 
-    /// True when the voice needs the spectral (formant-aware) shifter.
-    pub fn uses_formants(&self) -> bool {
-        (self.preset_shift().1 + self.formant_semitones.clamp(-6.0, 6.0)).abs() > 0.01
+    fn total_shift(&self) -> (f32, f32) {
+        let (p, f) = self.preset_shift();
+        (
+            p + self.pitch_semitones.clamp(-12.0, 12.0),
+            f + self.formant_semitones.clamp(-6.0, 6.0),
+        )
+    }
+
+    /// True when the voice runs through the spectral pitch/formant shifter.
+    pub fn uses_shifter(&self) -> bool {
+        let (p, f) = self.total_shift();
+        p.abs() > 0.01
+            || f.abs() > 0.01
+            || self.preset.person_target().is_some()
+            || self.preset == VoicePreset::Alien
     }
 
     /// Approximate latency the voice adds, in milliseconds.
     pub fn latency_ms(&self) -> f32 {
-        if self.is_neutral() {
-            0.0
-        } else if self.uses_formants() {
-            24.0
-        } else if (self.preset_shift().0 + self.pitch_semitones).abs() > 0.01
-            || self.preset == VoicePreset::Alien
-        {
-            20.0
+        if self.uses_shifter() {
+            30.0
         } else {
             0.0
         }
@@ -189,64 +227,117 @@ pub fn list_voices() -> Vec<VoiceInfo> {
 
 /// A ready-to-run chain of effects for one sample rate.
 pub struct VoiceEffect {
-    pitch: Option<PitchShifter>,
-    spectral: Option<SpectralShifter>,
+    shifter: Option<SpectralShifter>,
+    pitch_semitones: f32,
     formant_semitones: f32,
-    tremolo: Option<(f32, Lfo)>,
-    /// Vibrato depth in semitones and rate in Hz (Alien).
+    /// Vibrato depth (semitones) and LFO.
     vibrato: Option<(f32, Lfo)>,
-    base_semitones: f32,
+    /// Random pitch wander (semitones) and smoothed noise: vocal "jitter".
+    jitter: Option<(f32, SmoothNoise)>,
+    /// Amplitude modulation depth and LFO.
+    tremolo: Option<(f32, Lfo)>,
+    /// Random amplitude wander: vocal "shimmer".
+    shimmer: Option<(f32, SmoothNoise)>,
     ring: Option<(Lfo, f32)>,
     comb: Option<Comb>,
     filters: Vec<Biquad>,
     drive: f32,
     echo: Option<Echo>,
     gain: f32,
+    /// Shifter parameters are refreshed every few samples, not every sample.
+    param_countdown: u32,
+    /// Person voices: tracks the speaker's pitch to aim at a target.
+    tracker: Option<SpeakerTracker>,
+    /// Person voices: (target Hz, target formant vs adult male).
+    target: Option<(f32, f32)>,
+    /// The user's slider offsets, added on top of any adaptive shift.
+    user_pitch: f32,
+    user_formant: f32,
 }
 
 impl VoiceEffect {
     pub fn new(settings: VoiceSettings, sample_rate: u32) -> Self {
         let sr = sample_rate as f32;
-        let extra = settings.pitch_semitones.clamp(-12.0, 12.0);
-        let (preset_pitch, preset_formant) = settings.preset_shift();
+        let (pitch, formant) = settings.total_shift();
         let mut fx = VoiceEffect {
-            pitch: None,
-            spectral: None,
-            formant_semitones: preset_formant + settings.formant_semitones.clamp(-6.0, 6.0),
-            tremolo: None,
+            shifter: None,
+            pitch_semitones: pitch,
+            formant_semitones: formant,
             vibrato: None,
-            base_semitones: extra + preset_pitch,
+            jitter: None,
+            tremolo: None,
+            shimmer: None,
             ring: None,
             comb: None,
             filters: Vec::new(),
             drive: 0.0,
             echo: None,
             gain: 1.0,
+            param_countdown: 0,
+            tracker: None,
+            target: settings.preset.person_target(),
+            user_pitch: settings.pitch_semitones.clamp(-12.0, 12.0),
+            user_formant: settings.formant_semitones.clamp(-6.0, 6.0),
         };
+        if fx.target.is_some() {
+            fx.tracker = Some(SpeakerTracker::new(sr));
+            fx.retarget();
+        }
+        let mut breath = 0.0;
 
         match settings.preset {
             VoicePreset::Natural => {}
             VoicePreset::Girl => {
-                // A little air and presence.
+                breath = 0.10;
+                fx.filters.push(Biquad::high_pass(sr, 150.0, 0.707));
+                fx.filters.push(Biquad::peaking(sr, 3200.0, 1.0, 2.5));
+                fx.filters.push(Biquad::peaking(sr, 300.0, 1.0, -2.0));
+                fx.gain = 1.35;
+            }
+            VoicePreset::Woman => {
+                // Modelled on an adult female voice (~210 Hz): clear, a
+                // touch of air, softer low end.
+                breath = 0.10;
                 fx.filters.push(Biquad::high_pass(sr, 140.0, 0.707));
-                fx.filters.push(Biquad::peaking(sr, 3500.0, 1.0, 2.0));
-                fx.gain = 1.5;
+                fx.filters.push(Biquad::peaking(sr, 260.0, 1.0, -2.0));
+                fx.filters.push(Biquad::peaking(sr, 3000.0, 1.0, 2.0));
+                fx.gain = 1.3;
+            }
+            VoicePreset::OldWoman => {
+                // Modelled on an elderly female voice: tremor, irregular
+                // pitch and loudness, breathy and thin, bright upper mids.
+                breath = 0.32;
+                fx.vibrato = Some((0.6, Lfo::new(sr, 5.6)));
+                fx.jitter = Some((0.45, SmoothNoise::new(sr, 16.0, 3)));
+                fx.tremolo = Some((0.2, Lfo::new(sr, 5.6)));
+                fx.shimmer = Some((0.14, SmoothNoise::new(sr, 22.0, 5)));
+                fx.filters.push(Biquad::high_pass(sr, 240.0, 0.707));
+                fx.filters.push(Biquad::peaking(sr, 2400.0, 0.9, 3.5));
+                fx.filters.push(Biquad::low_pass(sr, 6000.0, 0.707));
+                fx.gain = 1.45;
             }
             VoicePreset::Boy => {
-                fx.filters.push(Biquad::low_shelf(sr, 180.0, 2.5));
+                breath = 0.04;
+                fx.filters.push(Biquad::high_pass(sr, 110.0, 0.707));
                 fx.gain = 1.2;
             }
             VoicePreset::Child => {
-                fx.filters.push(Biquad::high_pass(sr, 200.0, 0.707));
-                fx.gain = 1.6;
+                breath = 0.06;
+                fx.filters.push(Biquad::high_pass(sr, 220.0, 0.707));
+                fx.filters.push(Biquad::peaking(sr, 4000.0, 1.0, 2.0));
+                fx.gain = 1.4;
             }
             VoicePreset::Old => {
-                // Shaky, thinner voice.
-                fx.vibrato = Some((0.35, Lfo::new(sr, 5.5)));
-                fx.tremolo = Some((0.12, Lfo::new(sr, 5.5)));
-                fx.filters.push(Biquad::high_pass(sr, 160.0, 0.707));
-                fx.filters.push(Biquad::low_pass(sr, 5500.0, 0.707));
-                fx.gain = 1.5;
+                // Tremor, jitter, shimmer and a hoarse, thin tone.
+                breath = 0.35;
+                fx.vibrato = Some((0.45, Lfo::new(sr, 5.2)));
+                fx.jitter = Some((0.35, SmoothNoise::new(sr, 18.0, 7)));
+                fx.tremolo = Some((0.18, Lfo::new(sr, 5.2)));
+                fx.shimmer = Some((0.12, SmoothNoise::new(sr, 25.0, 11)));
+                fx.filters.push(Biquad::high_pass(sr, 220.0, 0.707));
+                fx.filters.push(Biquad::peaking(sr, 1800.0, 0.8, 3.0));
+                fx.filters.push(Biquad::low_pass(sr, 5000.0, 0.707));
+                fx.gain = 1.45;
             }
             VoicePreset::Deep => {
                 fx.filters.push(Biquad::low_shelf(sr, 200.0, 4.0));
@@ -256,17 +347,18 @@ impl VoiceEffect {
                 fx.ring = Some((Lfo::new(sr, 55.0), 1.0));
                 fx.comb = Some(Comb::new(sr, 0.0065, 0.55));
                 fx.filters.push(Biquad::high_pass(sr, 120.0, 0.707));
-                fx.gain = 1.4;
+                fx.gain = 2.5;
             }
             VoicePreset::Monster => {
                 fx.filters.push(Biquad::low_pass(sr, 2800.0, 0.707));
                 fx.filters.push(Biquad::low_shelf(sr, 150.0, 6.0));
                 fx.drive = 3.0;
-                fx.gain = 0.9;
+                fx.gain = 0.42;
             }
             VoicePreset::Alien => {
                 fx.vibrato = Some((0.6, Lfo::new(sr, 6.0)));
                 fx.ring = Some((Lfo::new(sr, 420.0), 0.25));
+                fx.gain = 1.55;
             }
             VoicePreset::Radio => {
                 // Two stages each side give the steep band edges of a cheap speaker.
@@ -276,7 +368,7 @@ impl VoiceEffect {
                 fx.filters.push(Biquad::low_pass(sr, 3000.0, 0.707));
                 fx.filters.push(Biquad::peaking(sr, 1500.0, 1.0, 6.0));
                 fx.drive = 4.0;
-                fx.gain = 0.8;
+                fx.gain = 0.4;
             }
             VoicePreset::Cave => {
                 fx.echo = Some(Echo::new(sr, 0.17, 0.5, 0.45));
@@ -284,10 +376,11 @@ impl VoiceEffect {
             }
         }
 
-        if settings.uses_formants() {
-            fx.spectral = Some(SpectralShifter::new(sample_rate));
-        } else if fx.base_semitones.abs() > 0.01 || fx.vibrato.is_some() {
-            fx.pitch = Some(PitchShifter::new(sr, 0.040));
+        if settings.uses_shifter() {
+            let mut shifter = SpectralShifter::new(sample_rate);
+            shifter.set_breath(breath);
+            shifter.set_params(semitones_to_ratio(pitch), semitones_to_ratio(formant));
+            fx.shifter = Some(shifter);
         }
         fx
     }
@@ -300,26 +393,66 @@ impl VoiceEffect {
         }
     }
 
+    /// Person voices: recompute the shift from the tracked speaker pitch.
+    fn retarget(&mut self) {
+        let (Some((target_hz, target_formant)), Some(tracker)) =
+            (self.target, self.tracker.as_ref())
+        else {
+            return;
+        };
+        let speaker = tracker.f0();
+        let pitch = 12.0 * (target_hz / speaker).log2();
+        // Bigger/lower voices have longer vocal tracts: roughly 0.26 st of
+        // formant per semitone of average pitch (men ~110 Hz, women ~210 Hz,
+        // formants ~18% apart).
+        let speaker_formant = 0.26 * 12.0 * (speaker / 110.0).log2();
+        self.pitch_semitones = (pitch.clamp(-18.0, 18.0) + self.user_pitch).clamp(-24.0, 24.0);
+        self.formant_semitones = ((target_formant - speaker_formant).clamp(-6.0, 6.0)
+            + self.user_formant)
+            .clamp(-10.0, 10.0);
+    }
+
+    /// The speaker pitch a person voice is currently adapting to, in Hz.
+    pub fn speaker_f0(&self) -> Option<f32> {
+        self.tracker.as_ref().map(SpeakerTracker::f0)
+    }
+
     #[inline]
     fn tick(&mut self, x: f32) -> f32 {
         let mut s = x;
 
-        let mut semis = self.base_semitones;
+        if let Some(tracker) = self.tracker.as_mut() {
+            if tracker.push(x) {
+                self.retarget();
+            }
+        }
+
+        // Modulators run every sample so their rates stay exact.
+        let mut semis = self.pitch_semitones;
         if let Some((depth, lfo)) = self.vibrato.as_mut() {
             semis += *depth * lfo.next();
         }
-        if let Some(shifter) = self.spectral.as_mut() {
-            shifter.set_params(
-                semitones_to_ratio(semis),
-                semitones_to_ratio(self.formant_semitones),
-            );
+        if let Some((depth, noise)) = self.jitter.as_mut() {
+            semis += *depth * noise.next();
+        }
+
+        if let Some(shifter) = self.shifter.as_mut() {
+            if self.param_countdown == 0 {
+                shifter.set_params(
+                    semitones_to_ratio(semis),
+                    semitones_to_ratio(self.formant_semitones),
+                );
+                self.param_countdown = 32;
+            }
+            self.param_countdown -= 1;
             s = shifter.tick(s);
-        } else if let Some(shifter) = self.pitch.as_mut() {
-            s = shifter.tick(s, semitones_to_ratio(semis));
         }
 
         if let Some((depth, lfo)) = self.tremolo.as_mut() {
             s *= 1.0 - *depth * (0.5 + 0.5 * lfo.next());
+        }
+        if let Some((depth, noise)) = self.shimmer.as_mut() {
+            s *= 1.0 + *depth * noise.next();
         }
 
         if let Some((lfo, mix)) = self.ring.as_mut() {
@@ -386,56 +519,176 @@ impl Lfo {
     }
 }
 
-/// Low-latency time-domain pitch shifter: two read taps sweep through a
-/// delay line half a window apart and are crossfaded with complementary
-/// sin² windows, so the summed gain is always 1.
-struct PitchShifter {
+/// Follows the speaker's average pitch, so person voices can aim at an
+/// absolute target (a woman's voice is ~210 Hz whoever is speaking).
+///
+/// Runs a small YIN pitch detector on a 12 kHz copy of the input every
+/// 20 ms and keeps a slow average of voiced frames. Only the average moves
+/// the shift, so the speaker's own intonation is preserved.
+pub struct SpeakerTracker {
+    decim: usize,
+    decim_acc: f32,
+    decim_n: usize,
     buf: Vec<f32>,
-    write: usize,
-    window: f32,
-    phase: f32,
+    pos: usize,
+    filled: usize,
+    hop: usize,
+    since: usize,
+    diff: Vec<f32>,
+    log_f0: f32,
+    voiced: u32,
 }
 
-impl PitchShifter {
-    fn new(sample_rate: f32, window_secs: f32) -> Self {
-        let window = (sample_rate * window_secs).max(64.0);
+/// Assumed speaker pitch before any voice is heard (adult male).
+const DEFAULT_SPEAKER_HZ: f32 = 120.0;
+
+impl SpeakerTracker {
+    pub fn new(sample_rate: f32) -> Self {
+        let decim = ((sample_rate / 12_000.0).round() as usize).max(1);
+        let rate = sample_rate / decim as f32;
+        let len = (rate * 0.045) as usize;
+        let max_lag = (rate / 65.0) as usize;
         Self {
-            buf: vec![0.0; window as usize + 8],
-            write: 0,
-            window,
-            phase: 0.0,
+            decim,
+            decim_acc: 0.0,
+            decim_n: 0,
+            buf: vec![0.0; len],
+            pos: 0,
+            filled: 0,
+            hop: (rate * 0.02) as usize,
+            since: 0,
+            diff: vec![0.0; max_lag + 1],
+            log_f0: DEFAULT_SPEAKER_HZ.ln(),
+            voiced: 0,
+        }
+    }
+
+    /// Current estimate in Hz.
+    pub fn f0(&self) -> f32 {
+        self.log_f0.exp()
+    }
+
+    /// Feeds one input sample. Returns true when the estimate was updated.
+    #[inline]
+    pub fn push(&mut self, x: f32) -> bool {
+        self.decim_acc += x;
+        self.decim_n += 1;
+        if self.decim_n < self.decim {
+            return false;
+        }
+        let v = self.decim_acc / self.decim as f32;
+        self.decim_acc = 0.0;
+        self.decim_n = 0;
+
+        let len = self.buf.len();
+        self.buf[self.pos] = v;
+        self.pos = (self.pos + 1) % len;
+        self.filled = (self.filled + 1).min(len);
+        self.since += 1;
+        if self.since < self.hop || self.filled < len {
+            return false;
+        }
+        self.since = 0;
+        self.analyse()
+    }
+
+    fn analyse(&mut self) -> bool {
+        let len = self.buf.len();
+        let max_lag = self.diff.len() - 1;
+        let rate = len as f32 / 0.045;
+        let min_lag = (rate / 500.0) as usize;
+        let w = len - max_lag;
+        // Oldest-first view of the ring buffer.
+        let at = |i: usize| self.buf[(self.pos + i) % len];
+
+        let mut energy = 0.0;
+        for i in 0..w {
+            energy += at(i) * at(i);
+        }
+        if (energy / w as f32).sqrt() < 0.01 {
+            return false;
+        }
+
+        // YIN difference function + cumulative mean normalisation.
+        let mut running = 0.0;
+        let mut best: Option<usize> = None;
+        for (lag, slot) in self.diff.iter_mut().enumerate().skip(1) {
+            let mut d = 0.0;
+            for i in 0..w {
+                let e = self.buf[(self.pos + i) % len] - self.buf[(self.pos + i + lag) % len];
+                d += e * e;
+            }
+            running += d;
+            *slot = d * lag as f32 / running.max(1e-12);
+        }
+        for lag in min_lag..max_lag {
+            if self.diff[lag] < 0.25 {
+                let mut l = lag;
+                while l + 1 < max_lag && self.diff[l + 1] < self.diff[l] {
+                    l += 1;
+                }
+                best = Some(l);
+                break;
+            }
+        }
+        let Some(lag) = best else { return false };
+        let lf = (rate / lag as f32).ln();
+
+        if self.voiced < 8 {
+            // Quick start: plain average of the first frames.
+            self.log_f0 = if self.voiced == 0 {
+                lf
+            } else {
+                (self.log_f0 * self.voiced as f32 + lf) / (self.voiced + 1) as f32
+            };
+        } else {
+            // Ignore octave errors far from the established voice.
+            if (lf - self.log_f0).abs() > 0.6 {
+                return false;
+            }
+            self.log_f0 += (lf - self.log_f0) * 0.03;
+        }
+        self.voiced += 1;
+        true
+    }
+}
+
+/// Smoothly wandering random value in about [-1, 1] (low-passed noise),
+/// used for natural irregularity.
+struct SmoothNoise {
+    state: u32,
+    target: f32,
+    value: f32,
+    countdown: u32,
+    period: u32,
+    smooth: f32,
+}
+
+impl SmoothNoise {
+    fn new(sample_rate: f32, rate_hz: f32, seed: u32) -> Self {
+        let period = (sample_rate / rate_hz).max(1.0) as u32;
+        Self {
+            state: 0x9E37_79B9 ^ seed.wrapping_mul(0x85EB_CA6B),
+            target: 0.0,
+            value: 0.0,
+            countdown: 0,
+            period,
+            smooth: 1.0 / period as f32 * 2.0,
         }
     }
 
     #[inline]
-    fn tick(&mut self, x: f32, ratio: f32) -> f32 {
-        let len = self.buf.len();
-        self.buf[self.write] = x;
-
-        // Delay shrinks for ratio > 1 (taps catch up with the writer) and
-        // grows for ratio < 1.
-        self.phase = (self.phase + (1.0 - ratio) / self.window).rem_euclid(1.0);
-        let p2 = (self.phase + 0.5).fract();
-
-        let a = self.read(1.0 + self.phase * self.window);
-        let b = self.read(1.0 + p2 * self.window);
-        let ga = (PI * self.phase).sin().powi(2);
-        let gb = (PI * p2).sin().powi(2);
-
-        self.write = (self.write + 1) % len;
-        a * ga + b * gb
-    }
-
-    /// Reads `delay` samples behind the write head with linear interpolation.
-    #[inline]
-    fn read(&self, delay: f32) -> f32 {
-        let len = self.buf.len();
-        let pos = self.write as f32 - delay;
-        let pos = pos.rem_euclid(len as f32);
-        let i0 = pos as usize % len;
-        let i1 = (i0 + 1) % len;
-        let frac = pos - pos.floor();
-        self.buf[i0] * (1.0 - frac) + self.buf[i1] * frac
+    fn next(&mut self) -> f32 {
+        if self.countdown == 0 {
+            self.state ^= self.state << 13;
+            self.state ^= self.state >> 17;
+            self.state ^= self.state << 5;
+            self.target = (self.state >> 8) as f32 / (1u32 << 23) as f32 - 1.0;
+            self.countdown = self.period;
+        }
+        self.countdown -= 1;
+        self.value += (self.target - self.value) * self.smooth;
+        self.value
     }
 }
 
@@ -666,7 +919,16 @@ mod tests {
 
     #[test]
     fn pitch_shift_keeps_level() {
-        let input = sine(300.0, 1.0, 0.5);
+        // Voice-like: a harmonic series, not a lone sine (which has no
+        // spectral envelope for formant preservation to keep).
+        let input: Vec<f32> = (0..SR as usize)
+            .map(|i| {
+                (1..=20)
+                    .map(|h| (i as f32 * 120.0 * h as f32 * TAU / SR as f32).sin() / h as f32)
+                    .sum::<f32>()
+                    * 0.2
+            })
+            .collect();
         let out = run(
             VoiceSettings {
                 preset: VoicePreset::Natural,
@@ -755,26 +1017,37 @@ mod tests {
     }
 
     #[test]
-    fn gender_and_age_voices_use_formants() {
+    fn pitch_and_formant_voices_use_the_shifter() {
         for p in [
             VoicePreset::Girl,
             VoicePreset::Boy,
             VoicePreset::Child,
             VoicePreset::Old,
+            VoicePreset::Deep,
+            VoicePreset::Chipmunk,
+            VoicePreset::Monster,
+            VoicePreset::Alien,
         ] {
             let s = VoiceSettings::new(p);
-            assert!(s.uses_formants(), "{p:?}");
-            assert!(VoiceEffect::new(s, SR).spectral.is_some());
-            assert_eq!(s.latency_ms(), 24.0);
+            assert!(s.uses_shifter(), "{p:?}");
+            assert!(VoiceEffect::new(s, SR).shifter.is_some());
+            assert_eq!(s.latency_ms(), 30.0);
         }
-        let deep = VoiceSettings::new(VoicePreset::Deep);
-        assert!(!deep.uses_formants());
-        assert!(VoiceEffect::new(deep, SR).pitch.is_some());
+        for p in [
+            VoicePreset::Natural,
+            VoicePreset::Robot,
+            VoicePreset::Radio,
+            VoicePreset::Cave,
+        ] {
+            let s = VoiceSettings::new(p);
+            assert!(!s.uses_shifter(), "{p:?}");
+            assert_eq!(s.latency_ms(), 0.0);
+        }
         let nudged = VoiceSettings {
             formant_semitones: 2.0,
-            ..deep
+            ..VoiceSettings::new(VoicePreset::Robot)
         };
-        assert!(nudged.uses_formants());
+        assert!(nudged.uses_shifter());
         assert!(!VoiceSettings {
             formant_semitones: 1.0,
             ..VoiceSettings::new(VoicePreset::Natural)
@@ -782,22 +1055,79 @@ mod tests {
         .is_neutral());
     }
 
+    /// Voice-like test signal: harmonic series at `f0`.
+    fn harmonics(f0: f32, secs: f32) -> Vec<f32> {
+        (0..(SR as f32 * secs) as usize)
+            .map(|i| {
+                (1..=25)
+                    .map(|h| (i as f32 * f0 * h as f32 * TAU / SR as f32).sin() / h as f32)
+                    .sum::<f32>()
+                    * 0.15
+            })
+            .collect()
+    }
+
     #[test]
-    fn girl_raises_and_boy_lowers_pitch() {
-        // Start after the spectral shifter's latency has filled.
-        let input = sine(150.0, 1.0, 0.5);
-        let girl = run(VoiceSettings::new(VoicePreset::Girl), &input);
-        let boy = run(VoiceSettings::new(VoicePreset::Boy), &input);
-        let fg = dominant_freq(&girl[SR as usize / 4..], 60.0, 600.0);
-        let fb = dominant_freq(&boy[SR as usize / 4..], 60.0, 600.0);
+    fn person_voices_reach_their_target_from_any_speaker() {
+        for speaker in [110.0, 210.0] {
+            let input = harmonics(speaker, 2.5);
+            for preset in [
+                VoicePreset::Girl,
+                VoicePreset::Woman,
+                VoicePreset::Boy,
+                VoicePreset::Child,
+                VoicePreset::OldWoman,
+                VoicePreset::Old,
+            ] {
+                let (target, _) = preset.person_target().unwrap();
+                let out = run(VoiceSettings::new(preset), &input);
+                // After the tracker has settled.
+                let f = dominant_freq(&out[SR as usize * 3 / 2..], 60.0, 400.0);
+                assert!(
+                    (f - target).abs() < target * 0.05,
+                    "{preset:?} from {speaker} Hz: got {f} Hz, want {target}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn speaker_tracker_finds_the_voice_pitch() {
+        for f0 in [95.0, 130.0, 210.0, 280.0] {
+            let mut t = SpeakerTracker::new(SR as f32);
+            for x in harmonics(f0, 2.0) {
+                t.push(x);
+            }
+            assert!((t.f0() - f0).abs() < f0 * 0.03, "{f0} -> {}", t.f0());
+        }
+        // Silence keeps the default.
+        let mut t = SpeakerTracker::new(SR as f32);
+        for _ in 0..SR {
+            t.push(0.0);
+        }
+        assert_eq!(t.f0().round(), 120.0);
+    }
+
+    #[test]
+    fn woman_voice_barely_changes_a_woman() {
+        let fx = {
+            let mut fx = VoiceEffect::new(VoiceSettings::new(VoicePreset::Woman), SR);
+            for x in harmonics(210.0, 2.0) {
+                fx.tick(x);
+            }
+            fx
+        };
         assert!(
-            (fg - 150.0 * semitones_to_ratio(6.0)).abs() < 10.0,
-            "girl {fg}"
+            fx.pitch_semitones.abs() < 0.5,
+            "pitch {}",
+            fx.pitch_semitones
         );
         assert!(
-            (fb - 150.0 * semitones_to_ratio(-5.0)).abs() < 10.0,
-            "boy {fb}"
+            fx.formant_semitones.abs() < 0.5,
+            "formant {}",
+            fx.formant_semitones
         );
+        assert!((fx.speaker_f0().unwrap() - 210.0).abs() < 6.0);
     }
 
     #[test]
@@ -808,7 +1138,7 @@ mod tests {
             formant_semitones: 0.0,
         };
         let fx = VoiceEffect::new(s, SR);
-        assert_eq!(fx.base_semitones, 12.0);
+        assert_eq!(fx.pitch_semitones, 12.0);
         let s = VoiceSettings {
             formant_semitones: -20.0,
             ..VoiceSettings::new(VoicePreset::Natural)

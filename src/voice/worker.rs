@@ -68,6 +68,7 @@ impl ConversionWorker {
     ) -> Result<Self> {
         let mut pipeline = Pipeline::new(converter, config, counters)?;
         pipeline.set_voice(voice);
+        pipeline.skip_fade();
         let mut voice_rx = Some(voice_rx);
         let mut sink = sink;
 
@@ -123,6 +124,12 @@ pub(crate) struct Pipeline {
     /// Built-in voice, applied to the converter's output at its rate.
     effect: Option<VoiceEffect>,
     effect_out: Vec<f32>,
+    /// The previous voice, faded out over `fade_len` samples after a switch
+    /// so changing voices does not click.
+    fading: Option<VoiceEffect>,
+    fade_pos: usize,
+    fade_len: usize,
+    fade_out: Vec<f32>,
     model_in: Vec<f32>,
     model_out: Vec<f32>,
     resampled: Vec<f32>,
@@ -142,6 +149,10 @@ impl Pipeline {
             counters,
             effect: None,
             effect_out: Vec::new(),
+            fading: None,
+            fade_pos: usize::MAX,
+            fade_len: (config.model_output_rate as usize * 40) / 1000,
+            fade_out: Vec::new(),
             model_in: Vec::new(),
             model_out: Vec::new(),
             resampled: Vec::new(),
@@ -150,10 +161,52 @@ impl Pipeline {
 
     /// Replaces the built-in voice. `None` (or a neutral setting) disables it.
     pub(crate) fn set_voice(&mut self, voice: Option<VoiceSettings>) {
-        self.effect = voice
+        let next = voice
             .filter(|v| !v.is_neutral())
             .map(|v| VoiceEffect::new(v, self.config.model_output_rate));
+        // Crossfade from whatever was playing (a voice, or the dry signal).
+        self.fading = std::mem::replace(&mut self.effect, next);
+        self.fade_pos = 0;
+        if self.fading.is_none() && self.effect.is_none() {
+            self.fade_pos = self.fade_len;
+        }
         tracing::info!(?voice, "voice changed");
+    }
+
+    /// Starts the current voice at full level (used when a session begins).
+    pub(crate) fn skip_fade(&mut self) {
+        self.fading = None;
+        self.fade_pos = usize::MAX;
+    }
+
+    /// Runs the current voice (and the fading previous one) over `input`.
+    fn apply_voice(&mut self) {
+        let input = &self.model_out;
+        match self.effect.as_mut() {
+            Some(effect) => effect.process(input, &mut self.effect_out),
+            None => {
+                self.effect_out.clear();
+                self.effect_out.extend_from_slice(input);
+            }
+        }
+        if self.fade_pos >= self.fade_len {
+            self.fading = None;
+            return;
+        }
+        match self.fading.as_mut() {
+            Some(old) => old.process(input, &mut self.fade_out),
+            None => {
+                self.fade_out.clear();
+                self.fade_out.extend_from_slice(input);
+            }
+        }
+        for (new, old) in self.effect_out.iter_mut().zip(&self.fade_out) {
+            // Linear: old and new are often correlated (same voice, small
+            // change), where an equal-power curve would bump the level.
+            let t = (self.fade_pos as f32 / self.fade_len as f32).min(1.0);
+            *new = *new * t + old * (1.0 - t);
+            self.fade_pos += 1;
+        }
     }
 
     pub(crate) fn process_block<P>(&mut self, block: &[f32], sink: &mut P)
@@ -192,13 +245,8 @@ impl Pipeline {
                 continue;
             }
 
-            let converted = match self.effect.as_mut() {
-                Some(effect) => {
-                    effect.process(&self.model_out, &mut self.effect_out);
-                    &self.effect_out
-                }
-                None => &self.model_out,
-            };
+            self.apply_voice();
+            let converted = &self.effect_out;
 
             self.resampled.clear();
             if let Err(err) = self.from_model.process(converted, &mut self.resampled) {
@@ -350,9 +398,51 @@ mod tests {
         assert_ne!(radio, block, "radio should change the signal");
 
         p.set_voice(Some(VoiceSettings::new(VoicePreset::Natural)));
+        // The switch crossfades over 40 ms (4 blocks), then is a bypass.
+        for _ in 0..5 {
+            p.process_block(&block, &mut prod);
+        }
+        let _ = std::iter::from_fn(|| cons.try_pop()).count();
         p.process_block(&block, &mut prod);
         let back: Vec<f32> = std::iter::from_fn(|| cons.try_pop()).collect();
         assert_eq!(back, block, "neutral voice is a bypass");
+    }
+
+    #[test]
+    fn switching_voices_mid_stream_does_not_jump() {
+        use crate::voice::VoicePreset;
+        let (mut prod, mut cons) = HeapRb::<f32>::new(480_000).split();
+        let counters = Arc::new(WorkerCounters::default());
+        let mut p = Pipeline::new(
+            Box::new(PassthroughConverter),
+            config(48_000, 48_000, 48_000, 0),
+            counters,
+        )
+        .unwrap();
+        p.set_voice(Some(VoiceSettings::new(VoicePreset::Cave)));
+        p.skip_fade();
+        let tone: Vec<f32> = (0..480).map(|i| (i as f32 * 0.0628).sin() * 0.4).collect(); // 480 Hz
+        let mut out = Vec::new();
+        for i in 0..40 {
+            if i == 20 {
+                p.set_voice(Some(VoiceSettings::new(VoicePreset::Radio)));
+            }
+            p.process_block(&tone, &mut prod);
+            out.extend(std::iter::from_fn(|| cons.try_pop()));
+        }
+        // The steepest step around the switch stays within what the steady
+        // signals themselves produce.
+        let step = |x: &[f32]| {
+            x.windows(2)
+                .map(|w| (w[1] - w[0]).abs())
+                .fold(0.0f32, f32::max)
+        };
+        let steady = step(&out[480 * 10..480 * 19]).max(step(&out[480 * 30..480 * 39]));
+        let around = step(&out[480 * 19..480 * 26]);
+        assert!(
+            around <= steady * 1.5,
+            "switch step {around} vs steady {steady}"
+        );
     }
 
     #[test]
