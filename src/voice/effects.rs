@@ -612,14 +612,14 @@ impl SpeakerTracker {
         // YIN difference function + cumulative mean normalisation.
         let mut running = 0.0;
         let mut best: Option<usize> = None;
-        for lag in 1..=max_lag {
+        for (lag, slot) in self.diff.iter_mut().enumerate().skip(1) {
             let mut d = 0.0;
             for i in 0..w {
-                let e = at(i) - at(i + lag);
+                let e = self.buf[(self.pos + i) % len] - self.buf[(self.pos + i + lag) % len];
                 d += e * e;
             }
             running += d;
-            self.diff[lag] = d * lag as f32 / running.max(1e-12);
+            *slot = d * lag as f32 / running.max(1e-12);
         }
         for lag in min_lag..max_lag {
             if self.diff[lag] < 0.25 {
