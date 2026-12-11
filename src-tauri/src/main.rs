@@ -105,6 +105,7 @@ fn main() {
             models::models_folder,
             models::pick_model,
             mic::virtual_mic_status,
+            mic::diagnose_virtual_mic,
             mic::setup_virtual_mic,
             mic::open_cable_homepage,
         ])

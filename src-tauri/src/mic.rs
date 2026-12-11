@@ -8,11 +8,18 @@ use crate::state::CmdResult;
 use std::path::PathBuf;
 #[cfg(windows)]
 use tauri::Manager;
-use voxrust::virtual_mic::{self, MicStatus};
+use voxrust::virtual_mic::{self, MicDiagnosis, MicStatus};
 
 #[tauri::command(async)]
 pub fn virtual_mic_status() -> MicStatus {
     virtual_mic::status()
+}
+
+/// Precise verdict on the virtual mic: installed / not renamed / disabled /
+/// needs reboot / not installed, each with a one-line fix for the UI.
+#[tauri::command(async)]
+pub fn diagnose_virtual_mic() -> MicDiagnosis {
+    virtual_mic::diagnose()
 }
 
 /// Folder holding the bundled VB-CABLE installer.
