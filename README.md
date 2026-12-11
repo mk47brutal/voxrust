@@ -132,7 +132,9 @@ mic → input gain → noise gate → voice (pitch/formant) → effects → EQ �
 Presets store the *entire* chain (voice, pitch, formant, mix, gate, EQ,
 compressor, every effect). Built-ins: Normal, Deep Voice, High Voice, Robot,
 Radio, Megaphone, Alien, Monster, Woman, Girl, Child, Old Woman, Old Man,
-Vocoder, Cave, Clean Streamer. Edit any preset and the header shows **Edited**;
+Vocoder, Cave, and Clean Streamer, plus a character/room set — Dark Lord,
+Cyborg, Droid, Astronaut, Goblin, Ogre, Demon, Vampire, Pixie, Angel,
+Bathroom, Hangar, Concert Hall, Stadium, Telephone and Announcer (32 total). Edit any preset and the header shows **Edited**;
 **Save** overwrites, **Save as…** makes a custom one, and custom presets can be
 renamed or deleted from the sidebar. **Import/Export** moves presets as JSON.
 
