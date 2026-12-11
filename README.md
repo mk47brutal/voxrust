@@ -40,13 +40,20 @@ Other applications
 - [x] Worker-thread inference pipeline with a bounded latency budget
 - [x] Local ONNX model backend (generic `[1, samples]` → `[1, samples]` models)
 - [x] Latency/CPU monitoring (input level, inference time, buffering, drops, underruns)
-- [x] Desktop UI wired to the engine
+- [x] Desktop UI (Studio + Settings) wired to the engine, Linear/Notion-style
 - [x] Built-in voice changer presets with live switching and a pitch slider
+- [x] Full processing chain: input gain → noise gate → voice → effects → EQ → compressor → dry/wet → output
+- [x] Effects: Robot, Radio, Megaphone, Distortion, Chorus, Flanger, Echo, Reverb, Vocoder — each toggled live
+- [x] Preset system: load, edit, Save as, rename, delete, reset, import/export (real parameters)
+- [x] Configurable global hotkeys (per-preset, bypass, push-to-talk) that work while gaming
+- [x] Live level meters with clip indication, graceful device disconnect/reconnect
+- [x] App settings: sample rate, buffer size, latency mode, start with Windows, tray, remember preset/devices
 - [ ] Model adapters for real voice-conversion graphs (pitch, speaker embedding inputs)
 - [ ] Voice-profile import and management
 - [x] "VoxRust Mic" virtual microphone for Windows (one-click setup, based on VB-CABLE)
 - [x] Voice preview (record 3 s, play back with the chosen voice)
 - [ ] Automated Windows installer builds
+- [ ] First-party virtual-mic driver (no VB-CABLE dependency — see [docs/virtual-mic.md](docs/virtual-mic.md))
 
 ## Getting started
 
@@ -97,6 +104,60 @@ cargo run --release -- run --voice robot --pitch -2      # type another voice na
 cargo run --release -- render in.wav out.wav --voice girl --formant 1
 ```
 
+### The processing chain
+
+Audio runs through a fixed, real-time chain. Every stage updates live — no
+restart when you move a slider or toggle an effect:
+
+```
+mic → input gain → noise gate → voice (pitch/formant) → effects → EQ → compressor → dry/wet mix → output gain → limiter → VoxRust Mic
+```
+
+- **Cleanup:** a noise gate (with an Open/Closed lamp) silences background hiss
+  between words; a 3-band EQ (low shelf / mid bell / high shelf); a compressor
+  with soft knee that shows live gain reduction. All run RT-safe on the audio
+  thread with no allocation in the callback.
+- **Effects** (toggle any combination): Robot, Radio, Megaphone, Distortion,
+  Chorus, Flanger, Echo, Reverb, and a channel Vocoder. Each is level-matched so
+  turning it on doesn't jump the volume, and enabling/disabling fades over 15 ms
+  so there's no click.
+- **Meters & safety:** input and output level meters with latched clip lamps, a
+  brick-wall limiter on the output, and a **Bypass** that ramps to the raw mic in
+  10 ms. If an audio device disappears mid-session the engine keeps running,
+  shows "Waiting for audio devices…", and reconnects automatically — it never
+  crashes on a device change.
+
+### Presets
+
+Presets store the *entire* chain (voice, pitch, formant, mix, gate, EQ,
+compressor, every effect). Built-ins: Normal, Deep Voice, High Voice, Robot,
+Radio, Megaphone, Alien, Monster, Woman, Girl, Child, Old Woman, Old Man,
+Vocoder, Cave, Clean Streamer. Edit any preset and the header shows **Edited**;
+**Save** overwrites, **Save as…** makes a custom one, and custom presets can be
+renamed or deleted from the sidebar. **Import/Export** moves presets as JSON.
+
+```powershell
+cargo run --release -- presets                       # list built-ins
+cargo run --release -- run --preset streamer
+cargo run --release -- render in.wav out.wav --preset robot
+```
+
+### Hotkeys
+
+Global hotkeys work even when another app (a game) has focus. Defaults: **F1**
+Normal, **F2** Deep, **F3** Robot, **F4** High, **F5** Bypass, **F6**
+push-to-talk (hold). Rebind any of them in *Settings → Hotkeys*, add more,
+assign them to presets / bypass / toggle-processing, and optionally enable
+**push-to-talk** so VoxRust stays muted unless the key is held.
+
+### Settings
+
+*Settings* covers Audio (input / output / monitor devices, sample rate, buffer
+size, latency mode — Low / Balanced / Safe), the virtual-mic setup, the hotkey
+table, and Application options: start with Windows, keep running in the tray on
+close, start processing on launch, remember last preset, remember devices, and
+the preset storage folder.
+
 ### VoxRust Mic (use your voice in Discord, OBS and games)
 
 1. In VoxRust, press **Set up VoxRust Mic**. Windows asks for administrator permission and, on first install, whether to trust the VB-Audio driver.
@@ -119,13 +180,18 @@ VoxRust loads ONNX Runtime at run time, so building needs no native download. Pl
 
 | Path | Contents |
 | --- | --- |
-| `src/audio` | Device listing, capture, playback, streaming resampler |
-| `src/voice` | `VoiceConverter` trait, passthrough and ONNX converters, inference worker |
-| `src/engine.rs` | Starts/stops a full session and reports live status |
+| `src/audio` | Device listing, RT-safe capture/playback, streaming resampler, latency modes, stream health |
+| `src/dsp` | Reusable DSP blocks: biquads, delay/echo/reverb, dynamics (gate, compressor), vocoder |
+| `src/chain` | The live processing chain, its parameters, and the effect slots |
+| `src/voice` | `VoiceConverter` trait, passthrough/ONNX converters, spectral shifter, inference worker |
+| `src/presets.rs` | Built-in and custom presets, atomic JSON store, import/export |
+| `src/settings.rs` | App settings, hotkey bindings, persistence |
+| `src/engine.rs` | Starts/stops a full session, supervises devices, reports live status |
 | `src/main.rs` | Command-line host |
-| `src-tauri` | Desktop shell and Tauri commands |
+| `src-tauri` | Desktop shell: Tauri commands, global hotkeys, tray, autostart |
 | `ui` | Desktop UI (plain HTML/CSS/JS, built with Vite) |
 | `tests` | Integration tests, including a real ONNX model run |
+| `docs/virtual-mic.md` | How the virtual mic works and what a first-party driver would require |
 
 ## Privacy
 

@@ -1,6 +1,6 @@
 [package]
 name = "voxrust-app"
-version = "0.1.5"
+version = "0.2.0"
 description = "VoxRust desktop application"
 edition = "2021"
 license = "MIT"
