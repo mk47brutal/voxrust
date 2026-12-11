@@ -16,4 +16,6 @@ pub use effects::{list_voices, VoiceEffect, VoiceInfo, VoicePreset, VoiceSetting
 pub use model::{discover_models, ModelInfo};
 pub use onnx::{create_environment, OnnxVoiceModel};
 pub use onnx_converter::OnnxMonoConverter;
-pub use worker::{ConversionWorker, WorkerConfig, WorkerCounters};
+pub use worker::{
+    ConversionWorker, WorkerConfig, WorkerCounters, WorkerInput, WorkerSinks, WorkerSwitches,
+};

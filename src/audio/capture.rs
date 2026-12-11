@@ -1,12 +1,15 @@
+use super::config::{choose_config, AudioPrefs, StreamHealth};
 use anyhow::{Context, Result};
 use cpal::{
     traits::{DeviceTrait, StreamTrait},
     Device, FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
 };
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{
+    mpsc::{self, Receiver, SyncSender},
+    Arc,
+};
 
-/// Mono samples per block sent from the audio callback to the worker.
-/// 480 samples is 10 ms at 48 kHz.
+/// Mono samples per block at 48 kHz in the default latency mode (10 ms).
 pub const BLOCK_SAMPLES: usize = 480;
 
 /// Blocks queued between the capture callback and the worker. If the worker
@@ -19,48 +22,109 @@ pub struct CaptureSession {
     pub stream: Stream,
     pub sample_rate: u32,
     pub channels: u16,
+    pub block_samples: usize,
+    /// Preferences that couldn't be honoured.
+    pub notes: Vec<String>,
 }
 
-/// Starts capturing from `device` and returns the session together with a
-/// receiver of mono blocks of [`BLOCK_SAMPLES`] samples.
+/// Blocks flow from the callback to the worker on `blocks`; the worker
+/// hands emptied buffers back on `recycle`, so the callback never
+/// allocates once running.
+pub struct CaptureChannels {
+    pub blocks: Receiver<Vec<f32>>,
+    pub recycle: SyncSender<Vec<f32>>,
+}
+
+/// Starts capturing from `device` with the device's default format.
 pub fn start_capture(device: &Device) -> Result<(CaptureSession, Receiver<Vec<f32>>)> {
-    let supported = device
+    let (session, channels) = start_capture_with(
+        device,
+        &AudioPrefs::default(),
+        Arc::new(StreamHealth::default()),
+    )?;
+    Ok((session, channels.blocks))
+}
+
+/// Starts capturing with the given preferences. Errors from the device are
+/// reported to `health`.
+pub fn start_capture_with(
+    device: &Device,
+    prefs: &AudioPrefs,
+    health: Arc<StreamHealth>,
+) -> Result<(CaptureSession, CaptureChannels)> {
+    let default = device
         .default_input_config()
-        .context("Failed to read default input configuration")?;
+        .context("Failed to read the microphone's configuration")?;
+    let supported: Vec<_> = device
+        .supported_input_configs()
+        .map(|c| c.collect())
+        .unwrap_or_default();
+    let chosen = choose_config(default, &supported, prefs, "Microphone");
+    let config = chosen.config.clone();
+    let block =
+        ((config.sample_rate.0 as f32 * prefs.latency.block_ms() / 1000.0) as usize).max(64);
 
-    let config: StreamConfig = supported.clone().into();
     let (tx, rx) = mpsc::sync_channel::<Vec<f32>>(CAPTURE_QUEUE);
-
-    let stream = match supported.sample_format() {
-        SampleFormat::F32 => build_input::<f32>(device, &config, tx)?,
-        SampleFormat::I16 => build_input::<i16>(device, &config, tx)?,
-        SampleFormat::U16 => build_input::<u16>(device, &config, tx)?,
-        SampleFormat::I32 => build_input::<i32>(device, &config, tx)?,
-        other => anyhow::bail!("Unsupported input sample format: {other:?}"),
+    let (recycle_tx, recycle_rx) = mpsc::sync_channel::<Vec<f32>>(CAPTURE_QUEUE + 4);
+    // Pre-fill the pool so the callback never needs to allocate.
+    for _ in 0..CAPTURE_QUEUE + 2 {
+        let _ = recycle_tx.try_send(Vec::with_capacity(block));
+    }
+    let ctx = CallbackCtx {
+        tx,
+        recycle: recycle_rx,
+        block,
+        health,
     };
 
-    stream.play().context("Failed to start input stream")?;
+    let stream = match chosen.format {
+        SampleFormat::F32 => build_input::<f32>(device, &config, ctx)?,
+        SampleFormat::I16 => build_input::<i16>(device, &config, ctx)?,
+        SampleFormat::U16 => build_input::<u16>(device, &config, ctx)?,
+        SampleFormat::I32 => build_input::<i32>(device, &config, ctx)?,
+        other => anyhow::bail!("Unsupported microphone sample format: {other:?}"),
+    };
+
+    stream.play().context("Failed to start the microphone")?;
 
     let session = CaptureSession {
         stream,
         sample_rate: config.sample_rate.0,
         channels: config.channels,
+        block_samples: block,
+        notes: chosen.notes,
     };
-    Ok((session, rx))
+    Ok((
+        session,
+        CaptureChannels {
+            blocks: rx,
+            recycle: recycle_tx,
+        },
+    ))
 }
 
-fn build_input<T>(
-    device: &Device,
-    config: &StreamConfig,
+struct CallbackCtx {
     tx: SyncSender<Vec<f32>>,
-) -> Result<Stream>
+    recycle: Receiver<Vec<f32>>,
+    block: usize,
+    health: Arc<StreamHealth>,
+}
+
+fn build_input<T>(device: &Device, config: &StreamConfig, ctx: CallbackCtx) -> Result<Stream>
 where
     T: SizedSample,
     f32: FromSample<T>,
 {
     let channels = config.channels as usize;
-    let mut block = Vec::with_capacity(BLOCK_SAMPLES);
+    let CallbackCtx {
+        tx,
+        recycle,
+        block,
+        health,
+    } = ctx;
+    let mut assembler = BlockAssembler::new(tx, recycle, block);
     let mut frame = Vec::with_capacity(channels);
+    let err_health = health.clone();
 
     Ok(device.build_input_stream(
         config,
@@ -68,21 +132,49 @@ where
             for chunk in data.chunks(channels) {
                 frame.clear();
                 frame.extend(chunk.iter().map(|&s| f32::from_sample(s)));
-                push_frame(&tx, &mut block, &frame);
+                assembler.push(downmix(&frame));
             }
         },
-        |err| tracing::error!("audio input stream error: {err}"),
+        move |err| err_health.report("Microphone", &err),
         None,
     )?)
 }
 
-/// Downmixes one interleaved frame to mono and emits a block when full.
-fn push_frame(tx: &SyncSender<Vec<f32>>, block: &mut Vec<f32>, frame: &[f32]) {
-    block.push(downmix(frame));
-    if block.len() >= BLOCK_SAMPLES {
-        let full = std::mem::replace(block, Vec::with_capacity(BLOCK_SAMPLES));
-        // Never block inside the audio callback.
-        let _ = tx.try_send(full);
+/// Collects mono samples into fixed-size blocks inside the callback,
+/// reusing buffers the worker sends back.
+struct BlockAssembler {
+    tx: SyncSender<Vec<f32>>,
+    recycle: Receiver<Vec<f32>>,
+    block: Vec<f32>,
+    len: usize,
+}
+
+impl BlockAssembler {
+    fn new(tx: SyncSender<Vec<f32>>, recycle: Receiver<Vec<f32>>, len: usize) -> Self {
+        let block = recycle
+            .try_recv()
+            .unwrap_or_else(|_| Vec::with_capacity(len));
+        Self {
+            tx,
+            recycle,
+            block,
+            len,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, sample: f32) {
+        self.block.push(sample);
+        if self.block.len() >= self.len {
+            let next = self
+                .recycle
+                .try_recv()
+                .unwrap_or_else(|_| Vec::with_capacity(self.len));
+            let full = std::mem::replace(&mut self.block, next);
+            // Never block inside the audio callback. If the worker is
+            // behind, this block is dropped.
+            let _ = self.tx.try_send(full);
+        }
     }
 }
 
@@ -106,15 +198,26 @@ mod tests {
     }
 
     #[test]
-    fn push_frame_emits_full_blocks() {
+    fn assembler_emits_full_blocks_and_reuses_buffers() {
         let (tx, rx) = mpsc::sync_channel(4);
-        let mut block = Vec::new();
-        for _ in 0..BLOCK_SAMPLES * 2 + 3 {
-            push_frame(&tx, &mut block, &[0.1, 0.3]);
+        let (rtx, rrx) = mpsc::sync_channel(4);
+        let recycled = Vec::with_capacity(4);
+        let ptr = recycled.as_ptr();
+        rtx.send(Vec::with_capacity(4)).unwrap();
+        rtx.send(recycled).unwrap();
+        let mut a = BlockAssembler::new(tx, rrx, 4);
+        for i in 0..9 {
+            a.push(i as f32);
         }
-        assert_eq!(rx.try_recv().unwrap().len(), BLOCK_SAMPLES);
-        assert_eq!(rx.try_recv().unwrap().len(), BLOCK_SAMPLES);
+        let first = rx.try_recv().unwrap();
+        assert_eq!(first, vec![0.0, 1.0, 2.0, 3.0]);
+        let second = rx.try_recv().unwrap();
+        assert_eq!(second, vec![4.0, 5.0, 6.0, 7.0]);
+        assert_eq!(
+            second.as_ptr(),
+            ptr,
+            "second block reused the recycled buffer"
+        );
         assert!(rx.try_recv().is_err());
-        assert_eq!(block.len(), 3);
     }
 }
