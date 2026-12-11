@@ -3,8 +3,8 @@
 //! mic, so you can hear what others will hear.
 
 use crate::audio::{self, output::OutputCounters, StreamResampler};
+use crate::chain::{Chain, ChainParams};
 use crate::virtual_mic::CABLE_ADAPTER;
-use crate::voice::{VoiceEffect, VoiceSettings};
 use anyhow::{bail, Context, Result};
 use cpal::traits::{DeviceTrait, HostTrait};
 use ringbuf::{traits::Producer, traits::Split, HeapRb};
@@ -31,18 +31,21 @@ pub struct PreviewReport {
     pub seconds: f32,
 }
 
-/// Applies `voice` to a mono clip and converts it to `out_rate`.
+/// Runs a mono clip through the full chain with `params` and converts it
+/// to `out_rate`.
 pub fn render_clip(
     clip: &[f32],
     in_rate: u32,
     out_rate: u32,
-    voice: Option<VoiceSettings>,
+    params: &ChainParams,
 ) -> Result<Vec<f32>> {
     let mut voiced = Vec::with_capacity(clip.len());
-    match voice.filter(|v| !v.is_neutral()) {
-        Some(v) => VoiceEffect::new(v, in_rate).process(clip, &mut voiced),
-        None => voiced.extend_from_slice(clip),
-    }
+    let mut chain = Chain::new(in_rate, params.clone());
+    chain.process(clip, &mut voiced);
+    // Let echo and reverb tails ring out.
+    let mut tail = Vec::new();
+    chain.process(&vec![0.0; in_rate as usize * 3 / 4], &mut tail);
+    voiced.extend(tail);
     // Flush the pitch shifter / echo tail with a little silence.
     let mut out = Vec::with_capacity(voiced.len() * out_rate as usize / in_rate as usize + 1024);
     let mut resampler = StreamResampler::new(in_rate, out_rate)?;
@@ -74,12 +77,13 @@ fn monitor_device(name: Option<&str>) -> Result<cpal::Device> {
 }
 
 /// Records `seconds` of audio from `input` (default mic when `None`), then
-/// plays it back through `voice` on `monitor` (default speakers when `None`).
+/// plays it back through the chain with `params` on `monitor` (default
+/// speakers when `None`).
 /// Blocks until playback ends. `on_phase` is told when playback starts.
 pub fn record_and_play(
     input: Option<&str>,
     monitor: Option<&str>,
-    voice: Option<VoiceSettings>,
+    params: &ChainParams,
     seconds: f32,
     mut on_phase: impl FnMut(PreviewPhase),
 ) -> Result<PreviewReport> {
@@ -116,7 +120,7 @@ pub fn record_and_play(
     let played_on = speakers.name().unwrap_or_else(|_| "speakers".into());
     let (out_config, _) = audio::output::output_config(&speakers)?;
     let out_rate = out_config.sample_rate.0;
-    let rendered = render_clip(&clip, in_rate, out_rate, voice)?;
+    let rendered = render_clip(&clip, in_rate, out_rate, params)?;
 
     let (mut producer, consumer) = HeapRb::<f32>::new(rendered.len() + 1).split();
     producer.push_slice(&rendered);
@@ -137,34 +141,31 @@ pub fn record_and_play(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::voice::VoicePreset;
 
     #[test]
     fn render_without_voice_only_resamples() {
         let clip = vec![0.25f32; 4800];
-        let out = render_clip(&clip, 48_000, 48_000, None).unwrap();
+        let out = render_clip(&clip, 48_000, 48_000, &ChainParams::default()).unwrap();
         assert_eq!(&out[..4800], &clip[..]);
-        assert_eq!(out.len(), 4800 + 4800); // plus 100 ms flush
+        assert_eq!(out.len(), 4800 + 36_000 + 4800); // tail + resampler flush
     }
 
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn render_applies_voice_and_rate() {
         let clip: Vec<f32> = (0..16_000).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
-        let out = render_clip(
-            &clip,
-            16_000,
-            48_000,
-            Some(VoiceSettings::new(VoicePreset::Robot)),
-        )
-        .unwrap();
-        // ~1.1 s at 48 kHz (clip + flush), minus resampler delay.
-        assert!((50_000..=53_000).contains(&out.len()), "len {}", out.len());
+        let mut params = ChainParams::default();
+        params.effects.robot.enabled = true;
+        let out = render_clip(&clip, 16_000, 48_000, &params).unwrap();
+        // ~1.85 s at 48 kHz (clip + reverb tail + flush), minus resampler delay.
+        assert!((86_000..=89_000).contains(&out.len()), "len {}", out.len());
         assert!(out.iter().all(|s| s.is_finite() && s.abs() <= 1.0));
     }
 
     #[test]
     fn rejects_bad_length() {
-        assert!(record_and_play(None, None, None, 0.0, |_| {}).is_err());
-        assert!(record_and_play(None, None, None, 60.0, |_| {}).is_err());
+        let p = ChainParams::default();
+        assert!(record_and_play(None, None, &p, 0.0, |_| {}).is_err());
+        assert!(record_and_play(None, None, &p, 60.0, |_| {}).is_err());
     }
 }

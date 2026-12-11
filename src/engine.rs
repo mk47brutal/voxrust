@@ -426,7 +426,7 @@ fn supervise(shared: Arc<Shared>, ready: Sender<Result<()>>, stop: mpsc::Receive
                 Ok(s) => break s,
                 Err(e) => {
                     let msg = format!("Waiting for audio devices: {e:#}");
-                    if attempts % 10 == 0 {
+                    if attempts.is_multiple_of(10) {
                         tracing::warn!("{msg}");
                     }
                     attempts += 1;
