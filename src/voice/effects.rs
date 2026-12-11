@@ -126,10 +126,10 @@ impl VoicePreset {
     pub fn person_target(self) -> Option<(f32, f32)> {
         match self {
             VoicePreset::Girl => Some((255.0, 3.8)),
-            VoicePreset::Woman => Some((210.0, 3.0)),
+            VoicePreset::Woman => Some((200.0, 3.0)),
             VoicePreset::Boy => Some((165.0, 2.0)),
-            VoicePreset::Child => Some((290.0, 4.8)),
-            VoicePreset::OldWoman => Some((195.0, 2.4)),
+            VoicePreset::Child => Some((290.0, 6.0)),
+            VoicePreset::OldWoman => Some((185.0, 2.4)),
             VoicePreset::Old => Some((125.0, -0.4)),
             _ => None,
         }
@@ -232,6 +232,9 @@ pub struct VoiceEffect {
     formant_semitones: f32,
     /// Vibrato depth (semitones) and LFO.
     vibrato: Option<(f32, Lfo)>,
+    /// Slowly varies the vibrato depth, so a tremor is irregular rather
+    /// than a singer's even vibrato.
+    vibrato_wander: Option<SmoothNoise>,
     /// Random pitch wander (semitones) and smoothed noise: vocal "jitter".
     jitter: Option<(f32, SmoothNoise)>,
     /// Amplitude modulation depth and LFO.
@@ -264,6 +267,7 @@ impl VoiceEffect {
             pitch_semitones: pitch,
             formant_semitones: formant,
             vibrato: None,
+            vibrato_wander: None,
             jitter: None,
             tremolo: None,
             shimmer: None,
@@ -288,30 +292,38 @@ impl VoiceEffect {
         match settings.preset {
             VoicePreset::Natural => {}
             VoicePreset::Girl => {
-                breath = 0.10;
+                // Breathier, softer female tone: stronger first harmonic
+                // (higher H1-H2) and a gentler top, plus aspiration noise.
+                breath = 0.14;
                 fx.filters.push(Biquad::high_pass(sr, 150.0, 0.707));
-                fx.filters.push(Biquad::peaking(sr, 3200.0, 1.0, 2.5));
-                fx.filters.push(Biquad::peaking(sr, 300.0, 1.0, -2.0));
+                fx.filters.push(Biquad::peaking(sr, 255.0, 1.4, 4.0));
+                fx.filters.push(Biquad::high_shelf(sr, 2500.0, -3.0));
+                fx.filters.push(Biquad::peaking(sr, 5000.0, 1.0, 2.0));
                 fx.gain = 1.35;
             }
             VoicePreset::Woman => {
-                // Modelled on an adult female voice (~210 Hz): clear, a
-                // touch of air, softer low end.
-                breath = 0.10;
+                // Adult female (~200 Hz). Pitch alone leaves a "pitched-up
+                // man"; listeners also expect a breathier, softer tone, so
+                // boost the first harmonic (H1-H2), tilt the top down and
+                // add aspiration noise.
+                breath = 0.14;
                 fx.filters.push(Biquad::high_pass(sr, 140.0, 0.707));
-                fx.filters.push(Biquad::peaking(sr, 260.0, 1.0, -2.0));
-                fx.filters.push(Biquad::peaking(sr, 3000.0, 1.0, 2.0));
+                fx.filters.push(Biquad::peaking(sr, 200.0, 1.4, 4.0));
+                fx.filters.push(Biquad::high_shelf(sr, 2500.0, -3.0));
+                fx.filters.push(Biquad::peaking(sr, 5000.0, 1.0, 2.0));
                 fx.gain = 1.3;
             }
             VoicePreset::OldWoman => {
                 // Modelled on an elderly female voice: tremor, irregular
                 // pitch and loudness, breathy and thin, bright upper mids.
                 breath = 0.32;
-                fx.vibrato = Some((0.6, Lfo::new(sr, 5.6)));
+                // Age tremor is mostly pitch, ~4-5.5 Hz, and irregular.
+                fx.vibrato = Some((0.6, Lfo::new(sr, 4.6)));
+                fx.vibrato_wander = Some(SmoothNoise::new(sr, 1.5, 13));
                 fx.jitter = Some((0.45, SmoothNoise::new(sr, 16.0, 3)));
-                fx.tremolo = Some((0.2, Lfo::new(sr, 5.6)));
+                fx.tremolo = Some((0.07, Lfo::new(sr, 4.6)));
                 fx.shimmer = Some((0.14, SmoothNoise::new(sr, 22.0, 5)));
-                fx.filters.push(Biquad::high_pass(sr, 240.0, 0.707));
+                fx.filters.push(Biquad::high_pass(sr, 150.0, 0.707));
                 fx.filters.push(Biquad::peaking(sr, 2400.0, 0.9, 3.5));
                 fx.filters.push(Biquad::low_pass(sr, 6000.0, 0.707));
                 fx.gain = 1.45;
@@ -330,9 +342,10 @@ impl VoiceEffect {
             VoicePreset::Old => {
                 // Tremor, jitter, shimmer and a hoarse, thin tone.
                 breath = 0.35;
-                fx.vibrato = Some((0.45, Lfo::new(sr, 5.2)));
+                fx.vibrato = Some((0.5, Lfo::new(sr, 4.4)));
+                fx.vibrato_wander = Some(SmoothNoise::new(sr, 1.5, 17));
                 fx.jitter = Some((0.35, SmoothNoise::new(sr, 18.0, 7)));
-                fx.tremolo = Some((0.18, Lfo::new(sr, 5.2)));
+                fx.tremolo = Some((0.06, Lfo::new(sr, 4.4)));
                 fx.shimmer = Some((0.12, SmoothNoise::new(sr, 25.0, 11)));
                 fx.filters.push(Biquad::high_pass(sr, 220.0, 0.707));
                 fx.filters.push(Biquad::peaking(sr, 1800.0, 0.8, 3.0));
@@ -430,7 +443,11 @@ impl VoiceEffect {
         // Modulators run every sample so their rates stay exact.
         let mut semis = self.pitch_semitones;
         if let Some((depth, lfo)) = self.vibrato.as_mut() {
-            semis += *depth * lfo.next();
+            let extent = match self.vibrato_wander.as_mut() {
+                Some(w) => 0.6 + 0.4 * w.next(),
+                None => 1.0,
+            };
+            semis += *depth * extent * lfo.next();
         }
         if let Some((depth, noise)) = self.jitter.as_mut() {
             semis += *depth * noise.next();
@@ -806,6 +823,21 @@ impl Biquad {
         )
     }
 
+    fn high_shelf(sr: f32, freq: f32, gain_db: f32) -> Self {
+        let (s, c) = Self::omega(sr, freq);
+        let a = 10f32.powf(gain_db / 40.0);
+        let alpha = s / 2.0 * 2f32.sqrt();
+        let sq = 2.0 * a.sqrt() * alpha;
+        Self::from_coeffs(
+            a * ((a + 1.0) + (a - 1.0) * c + sq),
+            -2.0 * a * ((a - 1.0) + (a + 1.0) * c),
+            a * ((a + 1.0) + (a - 1.0) * c - sq),
+            (a + 1.0) - (a - 1.0) * c + sq,
+            2.0 * ((a - 1.0) - (a + 1.0) * c),
+            (a + 1.0) - (a - 1.0) * c - sq,
+        )
+    }
+
     fn peaking(sr: f32, freq: f32, q: f32, gain_db: f32) -> Self {
         let (s, c) = Self::omega(sr, freq);
         let a = 10f32.powf(gain_db / 40.0);
@@ -1092,6 +1124,18 @@ mod tests {
     }
 
     #[test]
+    fn high_shelf_cuts_highs_and_keeps_lows() {
+        let gain = |freq: f32| {
+            let mut f = Biquad::high_shelf(SR as f32, 2500.0, -3.0);
+            let out: Vec<f32> = sine(freq, 0.5, 0.5).iter().map(|&x| f.tick(x)).collect();
+            rms(&out[SR as usize / 10..]) / rms(&sine(freq, 0.5, 0.5)[SR as usize / 10..])
+        };
+        assert!((gain(200.0) - 1.0).abs() < 0.03, "low {}", gain(200.0));
+        let hi = 20.0 * gain(8000.0).log10();
+        assert!((-3.3..-2.6).contains(&hi), "high {hi} dB");
+    }
+
+    #[test]
     fn speaker_tracker_finds_the_voice_pitch() {
         for f0 in [95.0, 130.0, 210.0, 280.0] {
             let mut t = SpeakerTracker::new(SR as f32);
@@ -1112,7 +1156,7 @@ mod tests {
     fn woman_voice_barely_changes_a_woman() {
         let fx = {
             let mut fx = VoiceEffect::new(VoiceSettings::new(VoicePreset::Woman), SR);
-            for x in harmonics(210.0, 2.0) {
+            for x in harmonics(200.0, 2.0) {
                 fx.tick(x);
             }
             fx
@@ -1127,7 +1171,7 @@ mod tests {
             "formant {}",
             fx.formant_semitones
         );
-        assert!((fx.speaker_f0().unwrap() - 210.0).abs() < 6.0);
+        assert!((fx.speaker_f0().unwrap() - 200.0).abs() < 6.0);
     }
 
     #[test]

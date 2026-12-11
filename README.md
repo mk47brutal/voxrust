@@ -74,11 +74,11 @@ No model needed. Pick a voice in the app (it switches instantly while a session 
 | --- | --- |
 | Natural | Your voice; use the sliders alone |
 | Girl | Young girl, ~255 Hz, bright and light |
-| Woman | Adult woman, ~210 Hz, natural female tone with a touch of air |
+| Woman | Adult woman, ~200 Hz, softer and breathier female tone (stronger first harmonic) |
 | Boy | Young boy or teen, ~165 Hz |
-| Child | Small kid, ~290 Hz, tiny vocal tract |
-| Old Woman | Grandma, ~195 Hz: tremor, irregular pitch and loudness, breathy and thin |
-| Old Man | Grandpa, ~125 Hz: tremor, jitter, hoarse breath, thin tone |
+| Child | Small kid, ~290 Hz, much shorter vocal tract (formants +6 st) |
+| Old Woman | Grandma, ~185 Hz (women's pitch drops with age): irregular ~4.5 Hz tremor, mostly in pitch, breathy and thin |
+| Old Man | Grandpa, ~125 Hz (men's pitch rises slightly with age): irregular tremor, jitter, hoarse breath |
 | Deep | −5 semitones with extra low end |
 | Chipmunk | +8 semitones |
 | Robot | Ring modulation and a metallic comb filter |
