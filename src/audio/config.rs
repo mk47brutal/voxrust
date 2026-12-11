@@ -149,12 +149,14 @@ pub struct StreamHealth {
 impl StreamHealth {
     /// Called from cpal's error callback: must not block for long.
     pub fn report(&self, what: &str, err: &cpal::StreamError) {
+        // A dead device can report an error on every callback; keep the
+        // first one and log it once.
         if !self.failed.swap(true, Ordering::AcqRel) {
             if let Ok(mut m) = self.message.try_lock() {
                 *m = Some(format!("{what}: {err}"));
             }
+            tracing::error!("{what} stream error: {err}");
         }
-        tracing::error!("{what} stream error: {err}");
     }
 
     pub fn failed(&self) -> bool {

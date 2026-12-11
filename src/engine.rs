@@ -416,6 +416,7 @@ fn supervise(shared: Arc<Shared>, ready: Sender<Result<()>>, stop: mpsc::Receive
         drop(session);
         *shared.state.lock().unwrap() = (EngineState::Reconnecting, Some(reason));
 
+        let mut attempts = 0u32;
         session = loop {
             match stop.recv_timeout(RETRY_INTERVAL) {
                 Err(RecvTimeoutError::Timeout) => {}
@@ -425,6 +426,10 @@ fn supervise(shared: Arc<Shared>, ready: Sender<Result<()>>, stop: mpsc::Receive
                 Ok(s) => break s,
                 Err(e) => {
                     let msg = format!("Waiting for audio devices: {e:#}");
+                    if attempts % 10 == 0 {
+                        tracing::warn!("{msg}");
+                    }
+                    attempts += 1;
                     shared.state.lock().unwrap().1 = Some(msg);
                 }
             }

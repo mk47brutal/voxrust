@@ -34,6 +34,12 @@ fn main() -> Result<()> {
             print_voices();
             Ok(())
         }
+        Some("presets") => {
+            for p in voxrust::presets::builtin_presets() {
+                println!("  {:<10} {}", p.id, p.name);
+            }
+            Ok(())
+        }
         Some("render") => render(args.collect()),
         Some("models") => print_models(args.next().unwrap_or_else(|| "models".into())),
         Some("run") | None => run(parse_run_args(args)?),
@@ -55,6 +61,7 @@ fn print_help() {
          voxrust render IN.wav OUT.wav --voice NAME [--pitch SEMITONES]\n  voxrust run [OPTIONS]\n\n\
          RUN OPTIONS:\n  --input NAME            capture device (default: system default)\n  \
          --output NAME           playback device, e.g. a virtual cable (default: system default)\n  \
+         --preset ID             starting preset (see `voxrust presets`)\n  \
          --voice NAME            built-in voice (see `voxrust voices`)\n  \
          --pitch SEMITONES       extra pitch shift, -12 to 12\n  \
          --formant SEMITONES     extra formant shift, -6 to 6 (+ smaller/younger, - bigger/older)\n  \
@@ -132,10 +139,21 @@ fn voice_settings(
 fn render(args: Vec<String>) -> Result<()> {
     let mut paths = Vec::new();
     let (mut preset, mut pitch, mut formant) = (None, None, None);
+    let mut chain_preset: Option<voxrust::chain::ChainParams> = None;
     let mut it = args.into_iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--voice" => preset = Some(it.next().context("--voice needs a value")?),
+            "--preset" => {
+                let id = it.next().context("--preset needs a value")?;
+                chain_preset = Some(
+                    voxrust::presets::builtin_presets()
+                        .into_iter()
+                        .find(|p| p.id.eq_ignore_ascii_case(&id))
+                        .with_context(|| format!("unknown preset '{id}'"))?
+                        .params,
+                );
+            }
             "--pitch" => {
                 pitch = Some(
                     it.next()
@@ -157,10 +175,17 @@ fn render(args: Vec<String>) -> Result<()> {
         }
     }
     let [input, output] = <[String; 2]>::try_from(paths).map_err(|_| {
-        anyhow::anyhow!("usage: voxrust render IN.wav OUT.wav --voice NAME [--pitch N]")
+        anyhow::anyhow!("usage: voxrust render IN.wav OUT.wav [--preset ID] [--voice NAME] [--pitch N] [--formant N]")
     })?;
-    let settings = voice_settings(preset, pitch, formant)?
-        .context("choose a --voice, --pitch and/or --formant")?;
+    let voice = voice_settings(preset, pitch, formant)?;
+    anyhow::ensure!(
+        voice.is_some() || chain_preset.is_some(),
+        "choose a --preset, --voice, --pitch and/or --formant"
+    );
+    let mut params = chain_preset.unwrap_or_default();
+    if let Some(v) = voice {
+        params.voice = v;
+    }
 
     let mut reader =
         hound::WavReader::open(&input).with_context(|| format!("failed to open {input}"))?;
@@ -181,9 +206,9 @@ fn render(args: Vec<String>) -> Result<()> {
         .map(|f| f.iter().sum::<f32>() / channels as f32)
         .collect();
 
-    let mut effect = voice::VoiceEffect::new(settings, spec.sample_rate);
+    let mut chain = voxrust::chain::Chain::new(spec.sample_rate, params);
     let mut processed = Vec::new();
-    effect.process(&mono, &mut processed);
+    chain.process(&mono, &mut processed);
 
     let out_spec = hound::WavSpec {
         channels: 1,
@@ -197,7 +222,7 @@ fn render(args: Vec<String>) -> Result<()> {
         writer.write_sample((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)?;
     }
     writer.finalize()?;
-    println!("Wrote {output} ({})", settings.preset.label());
+    println!("Wrote {output}");
     Ok(())
 }
 
@@ -232,6 +257,14 @@ fn parse_run_args(mut args: impl Iterator<Item = String>) -> Result<EngineConfig
             "--chunk-ms" => chunk_ms = Some(value()?.parse().context("--chunk-ms")?),
             "--onnx-runtime" => config.onnx_runtime = Some(value()?.into()),
             "--voice" => preset = Some(value()?),
+            "--preset" => {
+                let id = value()?;
+                let p = voxrust::presets::builtin_presets()
+                    .into_iter()
+                    .find(|p| p.id.eq_ignore_ascii_case(&id))
+                    .with_context(|| format!("unknown preset '{id}' (run `voxrust presets`)"))?;
+                config.params = p.params;
+            }
             "--pitch" => pitch = Some(value()?.parse().context("--pitch")?),
             "--formant" => formant = Some(value()?.parse().context("--formant")?),
             other => bail!("unknown option: {other}"),
@@ -253,7 +286,9 @@ fn parse_run_args(mut args: impl Iterator<Item = String>) -> Result<EngineConfig
         bail!("--model-rate, --model-output-rate and --chunk-ms need --model");
     }
 
-    config.voice = voice_settings(preset, pitch, formant)?;
+    if let Some(v) = voice_settings(preset, pitch, formant)? {
+        config.params.voice = v;
+    }
     Ok(config)
 }
 
@@ -347,23 +382,31 @@ mod tests {
     }
 
     #[test]
-    fn parses_voice_options() {
+    fn parses_voice_and_preset_options() {
         let c = parse_run_args(args("--voice robot --pitch -3")).unwrap();
         assert_eq!(
-            c.voice,
-            Some(VoiceSettings {
+            c.params.voice,
+            VoiceSettings {
                 pitch_semitones: -3.0,
                 ..VoiceSettings::new(VoicePreset::Robot)
-            })
+            }
         );
         let c = parse_run_args(args("--voice girl --formant -1.5")).unwrap();
-        assert_eq!(c.voice.unwrap().formant_semitones, -1.5);
+        assert_eq!(c.params.voice.formant_semitones, -1.5);
         assert!(parse_run_args(args("--formant 9")).is_err());
         let c = parse_run_args(args("--pitch 5")).unwrap();
-        assert_eq!(c.voice.unwrap().preset, VoicePreset::Natural);
+        assert_eq!(c.params.voice.preset, VoicePreset::Natural);
         assert!(parse_run_args(args("--voice nope")).is_err());
         assert!(parse_run_args(args("--pitch 30")).is_err());
-        assert!(parse_run_args(args("")).unwrap().voice.is_none());
+        assert!(parse_run_args(args("")).unwrap().params.voice.is_neutral());
+
+        let c = parse_run_args(args("--preset robot")).unwrap();
+        assert!(c.params.effects.robot.enabled);
+        // A voice option on top of a preset changes only the voice.
+        let c = parse_run_args(args("--preset megaphone --pitch 4")).unwrap();
+        assert!(c.params.effects.megaphone.enabled);
+        assert_eq!(c.params.voice.pitch_semitones, 4.0);
+        assert!(parse_run_args(args("--preset nope")).is_err());
     }
 
     #[test]

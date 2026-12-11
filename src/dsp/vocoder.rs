@@ -50,7 +50,7 @@ impl Vocoder {
             step: 0.0,
             noise: 0x2545_F491,
             noise_mix: 0.15,
-            makeup: 9.0,
+            makeup: 14.5,
         };
         v.set(carrier_hz);
         v

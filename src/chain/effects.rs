@@ -122,7 +122,7 @@ impl RadioFx {
         for f in &mut self.filters {
             s = f.tick(s);
         }
-        drive_curve(s * 1.5, self.drive) * 0.55
+        drive_curve(s * 1.5, self.drive) * 0.29
     }
 }
 
@@ -158,7 +158,7 @@ impl MegaphoneFx {
         for f in &mut self.filters {
             s = f.tick(s);
         }
-        drive_curve(s * 2.0, self.drive) * 0.5
+        drive_curve(s * 2.0, self.drive) * 0.2
     }
 }
 
