@@ -1,366 +1,653 @@
-// VoxRust control surface. Talks to the Rust engine through Tauri commands.
+// VoxRust UI. Every control maps to a Tauri command; nothing here fakes state.
 const tauri = window.__TAURI__;
-const invoke = tauri ? tauri.core.invoke : null;
-
+const invoke = tauri?.core.invoke;
 const $ = (id) => document.getElementById(id);
-const el = {
-  start: $("startButton"), stop: $("stopButton"), refresh: $("refreshDevices"),
-  input: $("inputDevice"), output: $("outputDevice"), inputRate: $("inputRate"), outputRate: $("outputRate"),
-  model: $("modelSelect"), browse: $("browseModel"), modelBadge: $("modelBadge"), modelsHint: $("modelsHint"),
-  modelSettings: $("modelSettings"), modelRate: $("modelRate"), modelOutRate: $("modelOutRate"), chunkMs: $("chunkMs"),
-  title: $("sessionTitle"), status: $("sessionStatus"), message: $("sessionMessage"),
-  level: $("level"), latency: $("latency"), inference: $("inference"), buffered: $("buffered"),
-  dropped: $("dropped"), underruns: $("underruns"),
-  voiceGrid: $("voiceGrid"), voiceBadge: $("voiceBadge"), pitch: $("pitch"), pitchValue: $("pitchValue"),
-  pitchReset: $("pitchReset"),
-  formant: $("formant"), formantValue: $("formantValue"), formantReset: $("formantReset"),
-  micTitle: $("micTitle"), micMessage: $("micMessage"), micStatus: $("micStatus"), micSetup: $("micSetup"),
-  cableLink: $("cableLink"),
-  previewButton: $("previewButton"), previewProgress: $("previewProgress"), previewStatus: $("previewStatus"),
-};
 
-let mic = null; // MicStatus from Rust
-const MIC_VALUE = "__voxrust_mic__";
+// ---- Effect definitions: what the UI shows for each ChainParams section ----
+const pct = (v) => `${Math.round(v * 100)}%`;
+const db = (v) => `${v > 0 ? "+" : ""}${Number(v).toFixed(1)} dB`;
+const st = (v) => `${v > 0 ? "+" : ""}${v} st`;
+const EFFECTS = [
+  { key: "robot", name: "Robot", desc: "Ring modulator and metallic comb", params: [
+    { key: "frequencyHz", label: "Tone", min: 20, max: 400, step: 1, fmt: (v) => `${v} Hz` },
+    { key: "metallic", label: "Metal", min: 0, max: 1, step: 0.01, fmt: pct }] },
+  { key: "vocoder", name: "Vocoder", desc: "Your words on a synth note", params: [
+    { key: "carrierHz", label: "Note", min: 40, max: 800, step: 1, fmt: (v) => `${v} Hz` },
+    { key: "mix", label: "Mix", min: 0, max: 1, step: 0.01, fmt: pct }] },
+  { key: "radio", name: "Radio", desc: "Walkie-talkie band", params: [
+    { key: "drive", label: "Grit", min: 0, max: 1, step: 0.01, fmt: pct }] },
+  { key: "megaphone", name: "Megaphone", desc: "Horn speaker, hard clipped", params: [
+    { key: "drive", label: "Drive", min: 0, max: 1, step: 0.01, fmt: pct }] },
+  { key: "distortion", name: "Distortion", desc: "Overdrive", params: [
+    { key: "drive", label: "Drive", min: 0, max: 1, step: 0.01, fmt: pct },
+    { key: "tone", label: "Tone", min: 0, max: 1, step: 0.01, fmt: pct },
+    { key: "mix", label: "Mix", min: 0, max: 1, step: 0.01, fmt: pct }] },
+  { key: "chorus", name: "Chorus", desc: "Several of you at once", params: [
+    { key: "rateHz", label: "Rate", min: 0.05, max: 5, step: 0.05, fmt: (v) => `${v} Hz` },
+    { key: "depth", label: "Depth", min: 0, max: 1, step: 0.01, fmt: pct },
+    { key: "mix", label: "Mix", min: 0, max: 1, step: 0.01, fmt: pct }] },
+  { key: "flanger", name: "Flanger", desc: "Sweeping jet sound", params: [
+    { key: "rateHz", label: "Rate", min: 0.05, max: 5, step: 0.05, fmt: (v) => `${v} Hz` },
+    { key: "depth", label: "Depth", min: 0, max: 1, step: 0.01, fmt: pct },
+    { key: "feedback", label: "Feedback", min: 0, max: 0.9, step: 0.01, fmt: pct },
+    { key: "mix", label: "Mix", min: 0, max: 1, step: 0.01, fmt: pct }] },
+  { key: "echo", name: "Echo", desc: "Repeats", params: [
+    { key: "timeMs", label: "Time", min: 20, max: 1000, step: 5, fmt: (v) => `${v} ms` },
+    { key: "feedback", label: "Repeats", min: 0, max: 0.9, step: 0.01, fmt: pct },
+    { key: "mix", label: "Mix", min: 0, max: 1, step: 0.01, fmt: pct }] },
+  { key: "reverb", name: "Reverb", desc: "Room or hall", params: [
+    { key: "size", label: "Size", min: 0, max: 1, step: 0.01, fmt: pct },
+    { key: "damping", label: "Damping", min: 0, max: 1, step: 0.01, fmt: pct },
+    { key: "mix", label: "Mix", min: 0, max: 1, step: 0.01, fmt: pct }] },
+];
+const DYNAMICS = [
+  { path: ["gate"], name: "Noise gate", desc: "Mutes background noise between words", params: [
+    { key: "thresholdDb", label: "Threshold", min: -90, max: 0, step: 1, fmt: db },
+    { key: "releaseMs", label: "Release", min: 10, max: 2000, step: 10, fmt: (v) => `${v} ms` }] },
+  { path: ["eq"], name: "EQ", desc: "Bass, presence and air", params: [
+    { key: "lowDb", label: "Low", min: -15, max: 15, step: 0.5, fmt: db },
+    { key: "midDb", label: "Mid", min: -15, max: 15, step: 0.5, fmt: db },
+    { key: "highDb", label: "High", min: -15, max: 15, step: 0.5, fmt: db }] },
+  { path: ["compressor"], name: "Compressor", desc: "Evens out loud and quiet words", params: [
+    { key: "thresholdDb", label: "Threshold", min: -60, max: 0, step: 1, fmt: db },
+    { key: "ratio", label: "Ratio", min: 1, max: 20, step: 0.5, fmt: (v) => `${v}:1` },
+    { key: "makeupDb", label: "Makeup", min: 0, max: 24, step: 0.5, fmt: db }] },
+];
 
-let voices = [];
-let currentPreset = "natural";
+// ---- State ----
+const S = { snapshot: null, params: null, voices: [], devices: { inputs: [], outputs: [] }, status: null, mic: null, models: [] };
+let clipHold = { in: 0, out: 0 };
 
-const SETTINGS_KEY = "voxrust.settings";
-let devices = { inputs: [], outputs: [] };
-let pollTimer = null;
-
-function loadSettings() {
-  try { return JSON.parse(localStorage.getItem(SETTINGS_KEY)) || {}; } catch { return {}; }
-}
-function saveSettings() {
-  try {
-    localStorage.setItem(SETTINGS_KEY, JSON.stringify({
-      input: el.input.value, output: el.output.value, model: el.model.value,
-      modelRate: el.modelRate.value, modelOutRate: el.modelOutRate.value, chunkMs: el.chunkMs.value,
-      voice: currentPreset, pitch: el.pitch.value, formant: el.formant.value,
-    }));
-  } catch { /* storage unavailable */ }
-}
-
-const khz = (hz) => (hz ? `${(hz / 1000).toFixed(hz % 1000 ? 1 : 0)} kHz` : "—");
-const ms = (v) => `${v.toFixed(v < 10 ? 1 : 0)} ms`;
-
-function fillSelect(select, items, firstLabel, wanted) {
-  select.replaceChildren(new Option(firstLabel, ""));
-  for (const item of items) select.add(new Option(item.label, item.value));
-  if (wanted && [...select.options].some((o) => o.value === wanted)) select.value = wanted;
-}
-
-function showRates() {
-  const pick = (list, name) => list.find((d) => d.name === name) || list.find((d) => d.is_default);
-  el.inputRate.textContent = khz(pick(devices.inputs, el.input.value)?.sample_rate);
-  el.outputRate.textContent = khz(pick(devices.outputs, outputDeviceName() ?? "")?.sample_rate);
-}
-
-async function refreshDevices() {
-  const saved = loadSettings();
-  devices = await invoke("list_devices");
-  const opts = (list) => list.map((d) => ({ label: d.is_default ? `${d.name} (default)` : d.name, value: d.name }));
-  fillSelect(el.input, opts(devices.inputs), "System default", el.input.value || saved.input);
-  let outputs = opts(devices.outputs.filter((d) => d.name !== mic?.feedDevice));
-  if (mic?.feedDevice) outputs = [{ label: mic.named ? "VoxRust Mic (recommended)" : "VB-CABLE (rename pending)", value: MIC_VALUE }, ...outputs];
-  // First run with a working mic: send output there by default.
-  const wantedOut = el.output.value || saved.output || (mic?.ready ? MIC_VALUE : "");
-  fillSelect(el.output, outputs, "System default", wantedOut);
-  showRates();
+function banner(text, kind = "info") {
+  const b = $("banner");
+  if (!text) { b.hidden = true; return; }
+  b.textContent = text;
+  b.className = `banner ${kind === "error" ? "error" : ""}`;
+  b.hidden = false;
 }
 
-async function refreshModels(extraPath) {
-  const saved = loadSettings();
-  const models = await invoke("list_models");
-  const items = models.map((m) => ({ label: m.name, value: m.path }));
-  const wanted = extraPath || el.model.value || saved.model;
-  if (wanted && !items.some((i) => i.value === wanted)) {
-    items.push({ label: wanted.split(/[\\/]/).pop().replace(/\.onnx$/i, ""), value: wanted });
-  }
-  fillSelect(el.model, items, "Passthrough (no conversion)", wanted);
-  try { el.modelsHint.textContent = `Models folder: ${await invoke("models_folder")}`; } catch { /* optional */ }
-  showModel();
+async function call(cmd, args) {
+  try { return await invoke(cmd, args); }
+  catch (e) { banner(String(e), "error"); throw e; }
 }
 
-function showModel() {
-  const usingModel = el.model.value !== "";
-  el.modelBadge.textContent = usingModel ? "ONNX" : "Passthrough";
-  el.modelSettings.hidden = !usingModel;
+// ---- Presets sidebar ----
+function hotkeyFor(presetId) {
+  const h = S.snapshot.settings.hotkeys.find((k) => k.action.type === "preset" && k.action.preset === presetId);
+  return S.snapshot.settings.hotkeysEnabled && h ? h.shortcut : "";
 }
 
-function voiceSettings() {
-  return {
-    preset: currentPreset,
-    pitchSemitones: Number(el.pitch.value) || 0,
-    formantSemitones: Number(el.formant.value) || 0,
+function renderPresets() {
+  const list = $("presetList");
+  const cur = S.snapshot.current.presetId;
+  const items = [];
+  const builtins = S.snapshot.presets.filter((p) => p.builtin);
+  const custom = S.snapshot.presets.filter((p) => !p.builtin);
+  const make = (p) => {
+    const li = document.createElement("li");
+    li.className = "preset-item";
+    li.setAttribute("role", "option");
+    li.setAttribute("aria-selected", String(p.id === cur));
+    li.tabIndex = 0;
+    li.dataset.id = p.id;
+    const name = Object.assign(document.createElement("span"), { className: "name", textContent: p.name });
+    li.append(name);
+    if (!p.builtin) {
+      const acts = Object.assign(document.createElement("span"), { className: "item-actions" });
+      const ren = Object.assign(document.createElement("button"), { type: "button", textContent: "Rename", title: "Rename" });
+      ren.onclick = (e) => { e.stopPropagation(); renamePreset(p); };
+      const del = Object.assign(document.createElement("button"), { type: "button", textContent: "Delete", title: "Delete" });
+      del.onclick = (e) => { e.stopPropagation(); deletePreset(p); };
+      acts.append(ren, del);
+      li.append(acts);
+    }
+    const key = hotkeyFor(p.id);
+    if (key) li.append(Object.assign(document.createElement("kbd"), { textContent: key }));
+    li.onclick = () => loadPreset(p.id);
+    li.onkeydown = (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); loadPreset(p.id); } };
+    return li;
   };
+  items.push(...builtins.map(make));
+  if (custom.length) {
+    items.push(Object.assign(document.createElement("li"), { className: "list-label", textContent: "Your presets" }));
+    items.push(...custom.map(make));
+  }
+  list.replaceChildren(...items);
 }
 
-function renderVoices() {
-  el.voiceGrid.replaceChildren(...voices.map((v) => {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "voice-card";
+async function loadPreset(id) {
+  const cur = await call("load_preset", { id });
+  S.snapshot.current = cur;
+  S.params = structuredClone(cur.params);
+  renderAll();
+}
+
+function promptName(label, initial) {
+  const dlg = $("nameDialog");
+  $("nameDialogLabel").textContent = label;
+  $("nameInput").value = initial;
+  dlg.returnValue = "";
+  dlg.showModal();
+  $("nameInput").select();
+  return new Promise((resolve) => {
+    dlg.addEventListener("close", () => resolve(dlg.returnValue === "ok" ? $("nameInput").value.trim() : null), { once: true });
+  });
+}
+
+async function refreshPresets() {
+  S.snapshot.presets = await call("list_presets");
+  renderPresets();
+}
+
+async function saveAs() {
+  const base = currentPreset()?.name ?? "My voice";
+  const name = await promptName("Save as a new preset", currentPreset()?.builtin ? `${base} (mine)` : base);
+  if (!name) return;
+  const p = await call("save_preset_as", { name });
+  S.snapshot.current = { presetId: p.id, params: S.params, dirty: false };
+  await refreshPresets();
+  renderTopbar();
+}
+
+async function save() {
+  await call("save_preset");
+  S.snapshot.current.dirty = false;
+  await refreshPresets();
+  renderTopbar();
+}
+
+async function renamePreset(p) {
+  const name = await promptName("Rename preset", p.name);
+  if (!name) return;
+  await call("rename_preset", { id: p.id, name });
+  await refreshPresets();
+  renderTopbar();
+}
+
+async function deletePreset(p) {
+  if (!confirm(`Delete "${p.name}"? This can't be undone.`)) return;
+  await call("delete_preset", { id: p.id });
+  const snap = await call("get_snapshot");
+  S.snapshot = snap;
+  S.params = structuredClone(snap.current.params);
+  renderAll();
+}
+
+async function resetPreset() {
+  const cur = await call("reset_preset");
+  S.snapshot.current = cur;
+  S.params = structuredClone(cur.params);
+  renderAll();
+}
+
+const currentPreset = () => S.snapshot.presets.find((p) => p.id === S.snapshot.current.presetId);
+
+// ---- Parameter editing ----
+let sendTimer = null;
+function paramsChanged() {
+  clearTimeout(sendTimer);
+  sendTimer = setTimeout(async () => {
+    const cur = await call("set_params", { params: S.params });
+    S.snapshot.current = cur;
+    renderTopbar();
+  }, 40);
+}
+
+function slider(def, obj, onChange) {
+  const label = document.createElement("label");
+  label.className = "slider-row";
+  const name = Object.assign(document.createElement("span"), { textContent: def.label });
+  const input = Object.assign(document.createElement("input"), { type: "range", min: def.min, max: def.max, step: def.step });
+  input.value = obj[def.key];
+  const out = Object.assign(document.createElement("output"), { textContent: def.fmt(Number(obj[def.key])) });
+  input.oninput = () => {
+    obj[def.key] = Number(input.value);
+    out.textContent = def.fmt(obj[def.key]);
+    onChange?.();
+    paramsChanged();
+  };
+  label.append(name, input, out);
+  return label;
+}
+
+function effectRow(def, section) {
+  const li = document.createElement("li");
+  li.className = `row ${section.enabled ? "on" : ""}`;
+  const head = Object.assign(document.createElement("div"), { className: "row-head" });
+  const sw = document.createElement("label");
+  sw.className = "switch";
+  const box = Object.assign(document.createElement("input"), { type: "checkbox", checked: section.enabled });
+  box.setAttribute("aria-label", `${def.name} on`);
+  sw.append(box, document.createElement("span"));
+  box.onchange = () => {
+    section.enabled = box.checked;
+    li.classList.toggle("on", box.checked);
+    paramsChanged();
+  };
+  head.append(sw,
+    Object.assign(document.createElement("span"), { className: "title", textContent: def.name }),
+    Object.assign(document.createElement("span"), { className: "desc", textContent: def.desc }));
+  if (def.extra) head.append(def.extra);
+  const body = Object.assign(document.createElement("div"), { className: "row-body" });
+  body.append(...def.params.map((p) => slider(p, section)));
+  li.append(head, body);
+  return li;
+}
+
+function renderControls() {
+  const p = S.params;
+  // Gains and voice sliders (static in HTML).
+  const bind = (id, get, set, fmt) => {
+    const el = $(id), out = $(`${id}Out`);
+    el.value = get();
+    out.textContent = fmt(get());
+    el.oninput = () => { set(Number(el.value)); out.textContent = fmt(Number(el.value)); paramsChanged(); };
+  };
+  bind("inputGain", () => p.inputGainDb, (v) => (p.inputGainDb = v), db);
+  bind("outputGain", () => p.outputGainDb, (v) => (p.outputGainDb = v), db);
+  bind("pitch", () => p.voice.pitchSemitones, (v) => (p.voice.pitchSemitones = v), st);
+  bind("formant", () => p.voice.formantSemitones, (v) => (p.voice.formantSemitones = v), st);
+  bind("mix", () => p.mix, (v) => (p.mix = v), (v) => `${Math.round(v * 100)}%`);
+
+  const chips = S.voices.map((v) => {
+    const b = Object.assign(document.createElement("button"), { type: "button", className: "chip", textContent: v.label, title: v.description });
     b.setAttribute("role", "radio");
-    b.dataset.id = v.id;
-    const name = document.createElement("strong");
-    name.textContent = v.label;
-    const desc = document.createElement("span");
-    desc.textContent = v.description;
-    b.append(name, desc);
-    b.addEventListener("click", () => selectVoice(v.id));
+    b.setAttribute("aria-checked", String(p.voice.preset === v.id));
+    b.onclick = () => {
+      p.voice.preset = v.id;
+      for (const c of $("voiceChips").children) c.setAttribute("aria-checked", String(c === b));
+      paramsChanged();
+    };
     return b;
+  });
+  $("voiceChips").replaceChildren(...chips);
+
+  $("effectRows").replaceChildren(...EFFECTS.map((d) => effectRow(d, p.effects[d.key])));
+  const gateLamp = Object.assign(document.createElement("span"), { className: "extra", id: "gateLamp" });
+  const compLamp = Object.assign(document.createElement("span"), { className: "extra", id: "compLamp" });
+  $("dynamicsRows").replaceChildren(...DYNAMICS.map((d) => {
+    const extra = d.path[0] === "gate" ? gateLamp : d.path[0] === "compressor" ? compLamp : null;
+    return effectRow({ ...d, extra }, p[d.path[0]]);
   }));
-  showVoice();
 }
 
-function showVoice() {
-  for (const b of el.voiceGrid.children) {
-    const on = b.dataset.id === currentPreset;
-    b.classList.toggle("selected", on);
-    b.setAttribute("aria-checked", String(on));
+function renderTopbar() {
+  const cur = S.snapshot.current;
+  const preset = currentPreset();
+  $("presetName").textContent = preset?.name ?? "Unsaved preset";
+  $("dirtyMark").hidden = !cur.dirty;
+  $("saveBtn").disabled = !preset || preset.builtin || !cur.dirty;
+  $("saveBtn").title = preset?.builtin ? "Built-in presets can't be overwritten; use Save as" : "";
+  $("resetBtn").disabled = !preset || !cur.dirty;
+  const running = S.snapshot.running;
+  $("powerBtn").setAttribute("aria-pressed", String(running));
+  $("powerLabel").textContent = running ? "Processing" : "Start processing";
+  $("bypassBtn").setAttribute("aria-pressed", String(S.snapshot.bypass));
+  for (const li of $("presetList").querySelectorAll(".preset-item")) {
+    li.setAttribute("aria-selected", String(li.dataset.id === cur.presetId));
   }
-  const label = voices.find((v) => v.id === currentPreset)?.label ?? "Natural";
-  const signed = (v) => `${v > 0 ? "+" : ""}${v}`;
-  const p = Number(el.pitch.value);
-  const f = Number(el.formant.value);
-  el.pitchValue.textContent = `${signed(p)} st`;
-  el.formantValue.textContent = `${signed(f)} st`;
-  const extras = [p ? `P${signed(p)}` : "", f ? `F${signed(f)}` : ""].filter(Boolean).join(" ");
-  el.voiceBadge.textContent = extras ? `${label} ${extras}` : label;
 }
 
-// Push the voice to a running session; harmless when stopped.
-let voiceTimer = null;
-function applyVoice() {
-  showVoice();
-  saveSettings();
-  clearTimeout(voiceTimer);
-  voiceTimer = setTimeout(() => invoke("set_voice", { voice: voiceSettings() }).catch((e) => showError(String(e))), 60);
+function renderAll() {
+  renderPresets();
+  renderControls();
+  renderTopbar();
 }
 
-function selectVoice(id) {
-  currentPreset = id;
-  applyVoice();
+// ---- Devices ----
+function fillSelect(sel, items, first, value) {
+  sel.replaceChildren(...(first ? [new Option(first, "")] : []), ...items.map((i) => new Option(i.label, i.value)));
+  if (value != null && [...sel.options].some((o) => o.value === value)) sel.value = value;
 }
 
-function outputDeviceName() {
-  if (el.output.value === MIC_VALUE) return mic?.feedDevice ?? null;
-  return el.output.value || null;
+function outputOptions() {
+  const feed = S.mic?.feedDevice;
+  const opts = S.devices.outputs.map((d) => ({ label: d.name === feed ? "VoxRust Mic" : d.name, value: d.name }));
+  // Put the virtual mic first: it's where the voice should normally go.
+  opts.sort((a, b) => (b.value === feed) - (a.value === feed));
+  return opts;
 }
 
+function renderDevices() {
+  const s = S.snapshot.settings;
+  const ins = S.devices.inputs.map((d) => ({ label: d.isDefault ? `${d.name} (default)` : d.name, value: d.name }))
+    .filter((o) => o.value !== S.mic?.micDevice);
+  fillSelect($("inputDevice"), ins, "System default microphone", s.inputDevice ?? "");
+  fillSelect($("outputDevice"), outputOptions(), "System default output", s.outputDevice ?? "");
+  fillSelect($("setInput"), ins, "System default microphone", s.inputDevice ?? "");
+  fillSelect($("setOutput"), outputOptions(), "System default output", s.outputDevice ?? "");
+  const mons = S.devices.outputs.filter((d) => d.name !== S.mic?.feedDevice).map((d) => ({ label: d.name, value: d.name }));
+  fillSelect($("setMonitor"), mons, "None", s.monitorDevice ?? "");
+  $("monitorToggle").checked = s.monitorEnabled;
+  $("monitorWrap").title = s.monitorDevice ? `Plays on ${s.monitorDevice}` : "Choose a monitor device in Settings first";
+  $("monitorToggle").disabled = !s.monitorDevice;
+}
+
+async function saveDevicePatch(patch) {
+  const settings = { ...S.snapshot.settings, ...patch };
+  S.snapshot.settings = await call("update_settings", { settings });
+  renderDevices();
+}
+
+// ---- Virtual mic ----
 async function refreshMic() {
-  mic = await invoke("virtual_mic_status");
-  mic.ready = mic.installed && mic.named;
-  el.micSetup.hidden = true;
-  el.micStatus.classList.remove("running", "error");
-  if (!mic.supported) {
-    el.micStatus.textContent = "Windows only";
-    el.micMessage.textContent = "The virtual microphone is available on Windows.";
-  } else if (mic.ready) {
-    el.micStatus.textContent = "Ready";
-    el.micStatus.classList.add("running");
-    el.micMessage.textContent = "In Discord, OBS or Windows Sound settings, choose “VoxRust Mic” as your microphone. Keep the output below set to VoxRust Mic.";
-  } else if (mic.installed) {
-    el.micStatus.textContent = "Needs setup";
-    el.micMessage.textContent = "VB-CABLE is installed. Set up to rename it to “VoxRust Mic” (asks for administrator permission once).";
-    el.micSetup.hidden = false;
-    el.micSetup.textContent = "Rename to VoxRust Mic";
-  } else {
-    el.micStatus.textContent = "Not installed";
-    el.micMessage.textContent = "Create a “VoxRust Mic” that Discord, games and Windows can use. Windows will ask for administrator permission and to trust the VB-Audio driver.";
-    el.micSetup.hidden = false;
-    el.micSetup.textContent = "Set up VoxRust Mic";
-  }
+  S.mic = await call("virtual_mic_status");
+  S.mic.ready = S.mic.installed && S.mic.named;
+  const outName = S.snapshot.settings.outputDevice;
+  const sendingToMic = S.mic.feedDevice && outName === S.mic.feedDevice;
+  const el = $("micState");
+  el.className = "mic-state";
+  if (!S.mic.supported) el.textContent = "Virtual mic: Windows only";
+  else if (S.mic.ready && sendingToMic) { el.textContent = "Sending to VoxRust Mic"; el.classList.add("ready"); }
+  else if (S.mic.ready) el.textContent = "VoxRust Mic ready, not selected";
+  else el.textContent = S.mic.installed ? "VoxRust Mic needs setup" : "VoxRust Mic not installed";
+
+  const d = $("micDetail");
+  const btn = $("micSetupBtn");
+  btn.hidden = !S.mic.supported || S.mic.ready;
+  if (!S.mic.supported) d.textContent = "The virtual microphone needs Windows.";
+  else if (S.mic.ready) d.textContent = `Ready. In Discord or a game, choose "${S.mic.micDevice}" as the microphone, and keep VoxRust's output set to VoxRust Mic.`;
+  else if (S.mic.installed) { d.textContent = "VB-CABLE is installed but not renamed. Setup asks for administrator permission once."; btn.textContent = "Rename to VoxRust Mic"; }
+  else { d.textContent = "Adds a \"VoxRust Mic\" microphone that other apps can select. Windows will ask for administrator permission and to trust the VB-Audio driver."; btn.textContent = "Set up VoxRust Mic"; }
 }
 
 async function setupMic() {
-  el.micSetup.disabled = true;
-  el.micStatus.textContent = "Setting up…";
-  el.micMessage.textContent = "Approve the Windows prompts to continue.";
+  $("micSetupBtn").disabled = true;
+  $("micDetail").textContent = "Approve the Windows prompts to continue…";
   try {
-    await invoke("setup_virtual_mic");
-    await refreshMic();
-    el.output.value = "";
-    await refreshDevices();
-    if (mic.ready) { el.output.value = MIC_VALUE; saveSettings(); showRates(); }
-    else el.micMessage.textContent = "Setup finished, but VoxRust Mic is not visible yet. If VB-CABLE was just installed, restart Windows and press Set up again.";
-  } catch (e) {
-    el.micStatus.textContent = "Setup failed";
-    el.micStatus.classList.add("error");
-    el.micMessage.textContent = String(e);
-  } finally {
-    el.micSetup.disabled = false;
+    const status = await call("setup_virtual_mic");
+    S.devices = await call("list_devices");
+    if (status.installed && status.named && status.feedDevice) {
+      await saveDevicePatch({ outputDevice: status.feedDevice });
+    }
+  } catch { /* banner shows the error */ }
+  $("micSetupBtn").disabled = false;
+  await refreshMic();
+  renderDevices();
+}
+
+// ---- Engine ----
+const toDb = (peak) => 20 * Math.log10(Math.max(peak, 1e-6));
+// -60 dB .. 0 dB across the meter; -12 dB at 80%, -3 dB at 95%.
+const meterPos = (peak) => {
+  const d = toDb(peak);
+  if (d <= -60) return 0;
+  if (d <= -12) return ((d + 60) / 48) * 80;
+  if (d <= -3) return 80 + ((d + 12) / 9) * 15;
+  return Math.min(100, 95 + ((d + 3) / 3) * 5);
+};
+
+function renderStatus(s) {
+  const now = performance.now();
+  $("inMeter").style.clipPath = `inset(0 ${100 - meterPos(s.meters.inputPeak)}% 0 0)`;
+  $("outMeter").style.clipPath = `inset(0 ${100 - meterPos(s.meters.outputPeak)}% 0 0)`;
+  if (s.meters.inputClipped) clipHold.in = now + 1500;
+  if (s.meters.outputClipped) clipHold.out = now + 1500;
+  $("inClip").classList.toggle("on", now < clipHold.in);
+  $("outClip").classList.toggle("on", now < clipHold.out);
+
+  const gate = $("gateLamp"), comp = $("compLamp");
+  if (gate) gate.textContent = S.params.gate.enabled && s.running ? (s.meters.gateOpen ? "Open" : "Closed") : "";
+  if (comp) comp.textContent = S.params.compressor.enabled && s.running ? `${s.meters.compressorDb.toFixed(1)} dB` : "";
+
+  const power = $("powerBtn");
+  power.classList.toggle("reconnecting", s.state === "reconnecting");
+  if (s.state === "reconnecting") {
+    $("powerLabel").textContent = "Reconnecting";
+    banner(s.message ?? "An audio device disconnected. Reconnecting…");
+  } else if ($("banner").textContent.startsWith("Waiting") || $("banner").textContent.includes("disconnected")) {
+    banner(null);
   }
+
+  if (!s.running) { $("statusLine").textContent = "Stopped"; return; }
+  const i = s.info;
+  const parts = [
+    `${i.inputDevice} → ${i.outputDevice}`,
+    `${(i.inputRate / 1000).toFixed(1)} kHz`,
+    `~${Math.round(s.latencyMs)} ms latency`,
+  ];
+  if (s.underrunMs > 0) parts.push(`${Math.round(s.underrunMs)} ms gaps`);
+  if (s.reconnects > 0) parts.push(`reconnected ${s.reconnects}×`);
+  if (s.muted) parts.push("push-to-talk: silent");
+  $("statusLine").textContent = parts.join("   ");
 }
 
-let previewTimer = null;
-async function previewVoice() {
-  const seconds = 3;
-  el.previewButton.disabled = true;
-  try {
-    const report = await invoke("preview_voice", { input: el.input.value || null, voice: voiceSettings(), seconds });
-    el.previewStatus.textContent = report.inputPeak < 0.01
-      ? "Your microphone was silent. Check the input device, then try again."
-      : `Played on ${report.playedOn}. Press again to retry.`;
-  } catch (e) {
-    el.previewStatus.textContent = String(e);
-  } finally {
-    clearInterval(previewTimer);
-    el.previewProgress.style.width = "0";
-    el.previewButton.disabled = false;
-    el.previewButton.textContent = "Preview voice";
-  }
-}
-
-function onPreviewPhase(phase, seconds = 3) {
-  clearInterval(previewTimer);
-  const started = performance.now();
-  const label = phase === "recording" ? "Recording… speak now" : "Playing back…";
-  el.previewButton.textContent = phase === "recording" ? "Recording…" : "Playing…";
-  el.previewProgress.classList.toggle("playing", phase === "playing");
-  previewTimer = setInterval(() => {
-    const t = Math.min(1, (performance.now() - started) / (seconds * 1000));
-    el.previewProgress.style.width = `${t * 100}%`;
-    el.previewStatus.textContent = phase === "recording" ? `${label} ${Math.max(0, seconds - (performance.now() - started) / 1000).toFixed(1)} s` : label;
-  }, 50);
-}
-
-function buildConfig() {
-  const config = { inputDevice: el.input.value || null, outputDevice: outputDeviceName(), model: null, voice: voiceSettings() };
-  if (el.model.value) {
-    config.model = {
-      path: el.model.value,
-      inputRate: Number(el.modelRate.value) || 16000,
-      outputRate: Number(el.modelOutRate.value) || 16000,
-      chunkMs: Number(el.chunkMs.value) || 20,
-    };
-  }
-  return config;
-}
-
-function setRunning(running, info) {
-  el.start.disabled = running;
-  el.stop.disabled = !running;
-  for (const c of [el.input, el.output, el.model, el.browse, el.refresh, el.modelRate, el.modelOutRate, el.chunkMs]) c.disabled = running;
-  el.title.textContent = running ? info?.converter ?? "Processing" : "Not running";
-  el.status.textContent = running ? "Running" : "Idle";
-  el.status.classList.toggle("running", running);
-  el.status.classList.remove("error");
-  if (running && info) {
-    el.message.textContent = `${info.inputDevice} → ${info.outputDevice}`;
-    el.inputRate.textContent = khz(info.inputRate);
-    el.outputRate.textContent = khz(info.outputRate);
-  } else if (!running) {
-    el.message.textContent = "Start a session to begin processing audio.";
-    el.level.style.width = "0";
-    el.latency.textContent = "— ms";
-    for (const m of [el.inference, el.buffered, el.dropped, el.underruns]) m.textContent = "—";
-  }
-}
-
-function showError(text) {
-  el.status.textContent = "Error";
-  el.status.classList.add("error");
-  el.message.textContent = text;
-}
-
+let pollTimer = null;
 async function poll() {
   try {
     const s = await invoke("engine_status");
-    if (!s.running) return;
-    // Perceptual level: map peak to a dB scale from -60 to 0.
-    const db = 20 * Math.log10(Math.max(s.inputLevel, 1e-6));
-    el.level.style.width = `${Math.max(0, Math.min(100, ((db + 60) / 60) * 100))}%`;
-    el.latency.textContent = `~${Math.round(s.latencyMs)} ms`;
-    el.inference.textContent = ms(s.inferenceMs);
-    el.buffered.textContent = ms(s.bufferedMs);
-    el.dropped.textContent = ms(s.droppedMs);
-    el.underruns.textContent = ms(s.underrunMs);
-    if (s.errors > 0) el.message.textContent = `${s.errors} conversion error(s) — check the model's input format.`;
-  } catch (e) {
-    showError(String(e));
-  }
+    S.status = s;
+    if (s.running !== S.snapshot.running) { S.snapshot.running = s.running; renderTopbar(); }
+    renderStatus(s);
+  } catch { /* ignore transient */ }
 }
 
-async function start() {
-  saveSettings();
-  el.start.disabled = true;
-  el.message.textContent = "Starting…";
-  try {
-    const info = await invoke("start_engine", { config: buildConfig() });
-    setRunning(true, info);
-    clearInterval(pollTimer);
-    pollTimer = setInterval(poll, 150);
-  } catch (e) {
-    setRunning(false);
-    showError(String(e));
-  }
-}
-
-async function stop() {
+function startPolling() {
   clearInterval(pollTimer);
-  try { await invoke("stop_engine"); } catch (e) { showError(String(e)); }
-  setRunning(false);
+  pollTimer = setInterval(poll, 80);
 }
 
-async function browse() {
-  const path = await invoke("pick_model");
-  if (path) { await refreshModels(path); saveSettings(); }
+async function togglePower() {
+  $("powerBtn").disabled = true;
+  try {
+    if (S.snapshot.running) {
+      await call("stop_engine");
+      S.snapshot.running = false;
+      renderStatus({ running: false, meters: { inputPeak: 0, outputPeak: 0 }, state: "stopped" });
+    } else {
+      const model = $("modelSelect").value ? { path: $("modelSelect").value } : null;
+      const st = await call("start_engine", { model });
+      S.snapshot.running = st.running;
+      banner(st.info?.notes?.length ? st.info.notes.join(". ") : null);
+    }
+  } finally {
+    $("powerBtn").disabled = false;
+    renderTopbar();
+  }
+}
+
+// ---- Preview ----
+async function preview() {
+  const btn = $("previewBtn");
+  btn.disabled = true;
+  try {
+    const r = await call("preview_voice", { seconds: 3 });
+    $("previewStatus").textContent = r.inputPeak < 0.01 ? "Your microphone was silent. Check the input device." : `Played on ${r.playedOn}.`;
+  } catch { $("previewStatus").textContent = ""; }
+  btn.disabled = false;
+  btn.textContent = "Preview 3 s";
+}
+
+// ---- Settings ----
+const ACTIONS = () => [
+  ...S.snapshot.presets.map((p) => ({ label: `Preset: ${p.name}`, value: JSON.stringify({ type: "preset", preset: p.id }) })),
+  { label: "Bypass on/off", value: JSON.stringify({ type: "bypass" }) },
+  { label: "Push-to-talk (hold)", value: JSON.stringify({ type: "pushToTalk" }) },
+  { label: "Start/stop processing", value: JSON.stringify({ type: "toggleProcessing" }) },
+];
+
+let draftHotkeys = [];
+function keyName(e) {
+  const mods = [];
+  if (e.ctrlKey) mods.push("Ctrl");
+  if (e.altKey) mods.push("Alt");
+  if (e.shiftKey) mods.push("Shift");
+  if (e.metaKey) mods.push("Super");
+  if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return null;
+  let code = e.code;
+  if (code.startsWith("Key")) code = code.slice(3);
+  else if (code.startsWith("Digit")) code = code.slice(5);
+  return [...mods, code].join("+");
+}
+
+function renderHotkeys() {
+  const rows = draftHotkeys.map((h, i) => {
+    const tr = document.createElement("tr");
+    const sel = document.createElement("select");
+    fillSelect(sel, ACTIONS(), null, JSON.stringify(h.action));
+    sel.onchange = () => (h.action = JSON.parse(sel.value));
+    const keyBtn = Object.assign(document.createElement("button"), { type: "button", className: "key-btn", textContent: h.shortcut || "Set key" });
+    keyBtn.onclick = () => {
+      keyBtn.classList.add("listening");
+      keyBtn.textContent = "Press a key…";
+      const onKey = (e) => {
+        e.preventDefault();
+        if (e.key === "Escape") { done(); return; }
+        const name = keyName(e);
+        if (!name) return;
+        h.shortcut = name;
+        done();
+      };
+      const done = () => { window.removeEventListener("keydown", onKey, true); keyBtn.classList.remove("listening"); keyBtn.textContent = h.shortcut || "Set key"; };
+      window.addEventListener("keydown", onKey, true);
+    };
+    const del = Object.assign(document.createElement("button"), { type: "button", className: "icon-btn", textContent: "×", title: "Remove hotkey" });
+    del.setAttribute("aria-label", "Remove hotkey");
+    del.onclick = () => { draftHotkeys.splice(i, 1); renderHotkeys(); };
+    tr.append(...[sel, keyBtn, del].map((el) => { const td = document.createElement("td"); td.append(el); return td; }));
+    return tr;
+  });
+  $("hotkeyRows").replaceChildren(...rows);
+}
+
+function renderSettings() {
+  const s = S.snapshot.settings;
+  $("setRate").value = s.audio.sampleRate ?? "";
+  $("setBuffer").value = s.audio.bufferFrames ?? "";
+  $("setLatency").value = s.audio.latency;
+  $("setHotkeysOn").checked = s.hotkeysEnabled;
+  $("setPtt").checked = s.pushToTalk;
+  $("setAutostart").checked = s.startWithWindows;
+  $("setTray").checked = s.minimizeToTray;
+  $("setAutoProcess").checked = s.autoStartProcessing;
+  $("setRememberPreset").checked = s.rememberPreset;
+  $("setRememberDevices").checked = s.rememberDevices;
+  $("presetDir").textContent = S.snapshot.presetDir;
+  draftHotkeys = structuredClone(s.hotkeys);
+  renderHotkeys();
+  const notes = S.status?.info?.notes ?? [];
+  $("audioNotes").textContent = notes.join(". ");
+}
+
+async function saveSettings() {
+  const num = (v) => (v === "" ? null : Number(v));
+  const settings = {
+    ...S.snapshot.settings,
+    inputDevice: $("setInput").value || null,
+    outputDevice: $("setOutput").value || null,
+    monitorDevice: $("setMonitor").value || null,
+    audio: { sampleRate: num($("setRate").value), bufferFrames: num($("setBuffer").value), latency: $("setLatency").value },
+    hotkeys: draftHotkeys,
+    hotkeysEnabled: $("setHotkeysOn").checked,
+    pushToTalk: $("setPtt").checked,
+    startWithWindows: $("setAutostart").checked,
+    minimizeToTray: $("setTray").checked,
+    autoStartProcessing: $("setAutoProcess").checked,
+    rememberPreset: $("setRememberPreset").checked,
+    rememberDevices: $("setRememberDevices").checked,
+  };
+  try {
+    S.snapshot.settings = await call("update_settings", { settings });
+    $("settingsMsg").textContent = S.snapshot.running ? "Saved. Audio restarted with the new settings." : "Saved.";
+    banner(null);
+    renderDevices();
+    renderPresets();
+    await refreshMic();
+  } catch (e) {
+    $("settingsMsg").textContent = String(e);
+  }
+}
+
+async function refreshModels(extra) {
+  const models = await call("list_models");
+  const items = models.map((m) => ({ label: m.name, value: m.path }));
+  if (extra && !items.some((i) => i.value === extra)) items.push({ label: extra.split(/[\\/]/).pop(), value: extra });
+  fillSelect($("modelSelect"), items, "None: built-in processing only", extra ?? $("modelSelect").value);
+}
+
+// ---- Wiring ----
+function showView(name) {
+  for (const t of document.querySelectorAll(".view-tab")) t.classList.toggle("active", t.dataset.view === name);
+  $("studioView").hidden = name !== "studio";
+  $("settingsView").hidden = name !== "settings";
+  if (name === "settings") { renderSettings(); $("settingsMsg").textContent = ""; }
+}
+
+async function presetMenu(act) {
+  $("presetMenu").hidden = true;
+  if (act === "import" ) {
+    const added = await call("import_presets");
+    if (added.length) { await refreshPresets(); banner(`Imported ${added.length} preset${added.length > 1 ? "s" : ""}.`); }
+  } else if (act === "export") {
+    const n = await call("export_presets", { ids: [] });
+    if (n != null) banner(`Exported ${n} preset${n === 1 ? "" : "s"}.`);
+  } else if (act === "folder") {
+    await call("open_preset_folder");
+  }
+}
+
+async function refreshFromBackend() {
+  const snap = await call("get_snapshot");
+  const presetChanged = snap.current.presetId !== S.snapshot.current.presetId || JSON.stringify(snap.current.params) !== JSON.stringify(S.params);
+  S.snapshot = snap;
+  if (presetChanged) { S.params = structuredClone(snap.current.params); renderControls(); renderPresets(); }
+  renderTopbar();
 }
 
 async function init() {
   if (!invoke) {
-    el.start.disabled = true;
-    el.message.textContent = "Open VoxRust in the desktop app to control audio. (npm run tauri dev)";
+    document.body.innerHTML = "<p style='padding:24px'>Open VoxRust in the desktop app.</p>";
     return;
   }
-  const saved = loadSettings();
-  if (saved.modelRate) el.modelRate.value = saved.modelRate;
-  if (saved.modelOutRate) el.modelOutRate.value = saved.modelOutRate;
-  if (saved.chunkMs) el.chunkMs.value = saved.chunkMs;
-  if (saved.voice) currentPreset = saved.voice;
-  if (saved.pitch) el.pitch.value = saved.pitch;
-  el.pitch.addEventListener("input", applyVoice);
-  el.micSetup.addEventListener("click", setupMic);
-  el.cableLink.addEventListener("click", (e) => { e.preventDefault(); invoke("open_cable_homepage"); });
-  el.previewButton.addEventListener("click", previewVoice);
-  tauri.event.listen("preview", (e) => onPreviewPhase(e.payload.phase));
-  el.pitchReset.addEventListener("click", () => { el.pitch.value = "0"; applyVoice(); });
-  if (saved.formant) el.formant.value = saved.formant;
-  el.formant.addEventListener("input", applyVoice);
-  el.formantReset.addEventListener("click", () => { el.formant.value = "0"; applyVoice(); });
+  S.snapshot = await call("get_snapshot");
+  S.params = structuredClone(S.snapshot.current.params);
+  [S.voices, S.devices] = await Promise.all([call("list_voices"), call("list_devices")]);
+  await refreshMic();
+  renderAll();
+  renderDevices();
+  refreshModels();
+  startPolling();
 
-  el.start.addEventListener("click", start);
-  el.stop.addEventListener("click", stop);
-  el.refresh.addEventListener("click", () => refreshMic().then(refreshDevices).catch((e) => showError(String(e))));
-  el.browse.addEventListener("click", () => browse().catch((e) => showError(String(e))));
-  el.input.addEventListener("change", () => { showRates(); saveSettings(); });
-  el.output.addEventListener("change", () => { showRates(); saveSettings(); });
-  el.model.addEventListener("change", () => { showModel(); saveSettings(); });
-  for (const i of [el.modelRate, el.modelOutRate, el.chunkMs]) i.addEventListener("change", saveSettings);
+  $("powerBtn").onclick = togglePower;
+  $("bypassBtn").onclick = async () => { const on = !S.snapshot.bypass; await call("set_bypass", { on }); S.snapshot.bypass = on; renderTopbar(); };
+  $("saveAsBtn").onclick = saveAs;
+  $("saveBtn").onclick = save;
+  $("resetBtn").onclick = resetPreset;
+  $("previewBtn").onclick = preview;
+  $("nameCancel").onclick = () => $("nameDialog").close("cancel");
+  $("inputDevice").onchange = (e) => saveDevicePatch({ inputDevice: e.target.value || null });
+  $("outputDevice").onchange = async (e) => { await saveDevicePatch({ outputDevice: e.target.value || null }); refreshMic(); };
+  $("monitorToggle").onchange = (e) => { S.snapshot.settings.monitorEnabled = e.target.checked; call("set_monitor", { on: e.target.checked }); };
+  $("micSetupBtn").onclick = setupMic;
+  $("cableLink").onclick = () => call("open_cable_homepage");
+  $("saveSettings").onclick = saveSettings;
+  $("addHotkey").onclick = () => { draftHotkeys.push({ shortcut: "", action: { type: "bypass" } }); renderHotkeys(); };
+  $("changePresetDir").onclick = async () => {
+    const dir = await call("pick_folder");
+    if (dir) { S.snapshot.settings.presetDir = dir; await saveSettings(); S.snapshot = await call("get_snapshot"); renderSettings(); renderPresets(); }
+  };
+  $("importBtn2").onclick = () => presetMenu("import");
+  $("exportBtn2").onclick = () => presetMenu("export");
+  $("browseModel").onclick = async () => { const p = await call("pick_model"); if (p) refreshModels(p); };
+  for (const t of document.querySelectorAll(".view-tab")) t.onclick = () => showView(t.dataset.view);
 
-  try {
-    voices = await invoke("list_voices");
-    if (!voices.some((v) => v.id === currentPreset)) currentPreset = "natural";
-    renderVoices();
-    await refreshMic().catch((e) => { el.micMessage.textContent = String(e); });
-    await Promise.all([refreshDevices(), refreshModels()]);
-    const s = await invoke("engine_status");
-    if (s.running) {
-      if (s.voice) {
-        currentPreset = s.voice.preset;
-        el.pitch.value = s.voice.pitchSemitones;
-        el.formant.value = s.voice.formantSemitones ?? 0;
-        showVoice();
-      }
-      setRunning(true, s.info);
-      pollTimer = setInterval(poll, 150);
-    }
-  } catch (e) {
-    showError(String(e));
-  }
+  $("presetMenuBtn").onclick = (e) => { e.stopPropagation(); $("presetMenu").hidden = !$("presetMenu").hidden; };
+  for (const b of $("presetMenu").querySelectorAll("button")) b.onclick = () => presetMenu(b.dataset.act);
+  document.addEventListener("click", () => ($("presetMenu").hidden = true));
+
+  // Keyboard: Ctrl+S save, Ctrl+B bypass, Space start/stop (when not typing).
+  document.addEventListener("keydown", (e) => {
+    const typing = ["INPUT", "SELECT", "TEXTAREA"].includes(document.activeElement?.tagName) && document.activeElement.type !== "range";
+    if (e.ctrlKey && e.key.toLowerCase() === "s") { e.preventDefault(); $("saveBtn").disabled ? saveAs() : save(); }
+    else if (e.ctrlKey && e.key.toLowerCase() === "b") { e.preventDefault(); $("bypassBtn").click(); }
+  });
+
+  tauri.event.listen("state-changed", refreshFromBackend);
+  tauri.event.listen("preview", (e) => {
+    const rec = e.payload.phase === "recording";
+    $("previewBtn").textContent = rec ? "Recording…" : "Playing…";
+    $("previewStatus").textContent = rec ? "Speak now" : "";
+  });
 }
 
 init();

@@ -6,8 +6,8 @@
 //! spectral shifter in `spectral.rs` (~24 ms).
 
 use super::spectral::SpectralShifter;
+use crate::dsp::{soft_limit, Biquad, Comb, Echo, Lfo, SmoothNoise};
 use serde::{Deserialize, Serialize};
-use std::f32::consts::TAU;
 
 /// A built-in voice.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -228,6 +228,9 @@ pub fn list_voices() -> Vec<VoiceInfo> {
 /// A ready-to-run chain of effects for one sample rate.
 pub struct VoiceEffect {
     shifter: Option<SpectralShifter>,
+    /// The preset's own fixed (pitch, formant) shift, for non-person voices.
+    preset_shift: (f32, f32),
+    settings: VoiceSettings,
     pitch_semitones: f32,
     formant_semitones: f32,
     /// Vibrato depth (semitones) and LFO.
@@ -279,6 +282,8 @@ impl VoiceEffect {
             gain: 1.0,
             param_countdown: 0,
             tracker: None,
+            preset_shift: settings.preset_shift(),
+            settings,
             target: settings.preset.person_target(),
             user_pitch: settings.pitch_semitones.clamp(-12.0, 12.0),
             user_formant: settings.formant_semitones.clamp(-6.0, 6.0),
@@ -430,8 +435,43 @@ impl VoiceEffect {
         self.tracker.as_ref().map(SpeakerTracker::f0)
     }
 
+    /// Settings this effect was built for (with live offset changes).
+    pub fn settings(&self) -> VoiceSettings {
+        self.settings
+    }
+
+    /// Delay added by the pitch/formant shifter, in samples.
+    pub fn latency_samples(&self) -> usize {
+        self.shifter
+            .as_ref()
+            .map(SpectralShifter::latency)
+            .unwrap_or(0)
+    }
+
+    /// Whether `next` can be applied with [`VoiceEffect::set_offsets`]
+    /// instead of rebuilding (same character and same need for the
+    /// shifter), which keeps all filter and shifter state.
+    pub fn can_update_to(&self, next: &VoiceSettings) -> bool {
+        next.preset == self.settings.preset && next.uses_shifter() == self.shifter.is_some()
+    }
+
+    /// Changes the pitch/formant sliders live.
+    pub fn set_offsets(&mut self, pitch_semitones: f32, formant_semitones: f32) {
+        self.settings.pitch_semitones = pitch_semitones;
+        self.settings.formant_semitones = formant_semitones;
+        self.user_pitch = pitch_semitones.clamp(-12.0, 12.0);
+        self.user_formant = formant_semitones.clamp(-6.0, 6.0);
+        if self.target.is_some() {
+            self.retarget();
+        } else {
+            self.pitch_semitones = self.preset_shift.0 + self.user_pitch;
+            self.formant_semitones = self.preset_shift.1 + self.user_formant;
+        }
+        self.param_countdown = 0;
+    }
+
     #[inline]
-    fn tick(&mut self, x: f32) -> f32 {
+    pub(crate) fn tick(&mut self, x: f32) -> f32 {
         let mut s = x;
 
         if let Some(tracker) = self.tracker.as_mut() {
@@ -499,41 +539,6 @@ impl VoiceEffect {
 
 pub fn semitones_to_ratio(semitones: f32) -> f32 {
     2f32.powf(semitones / 12.0)
-}
-
-/// Keeps output below full scale without hard clipping.
-#[inline]
-fn soft_limit(x: f32) -> f32 {
-    const KNEE: f32 = 0.8;
-    let a = x.abs();
-    if a <= KNEE {
-        x
-    } else {
-        let over = (a - KNEE) / (1.0 - KNEE);
-        x.signum() * (KNEE + (1.0 - KNEE) * over.tanh())
-    }
-}
-
-/// Sine oscillator.
-struct Lfo {
-    phase: f32,
-    step: f32,
-}
-
-impl Lfo {
-    fn new(sample_rate: f32, freq: f32) -> Self {
-        Self {
-            phase: 0.0,
-            step: freq / sample_rate,
-        }
-    }
-
-    #[inline]
-    fn next(&mut self) -> f32 {
-        let v = (self.phase * TAU).sin();
-        self.phase = (self.phase + self.step).fract();
-        v
-    }
 }
 
 /// Follows the speaker's average pitch, so person voices can aim at an
@@ -670,215 +675,10 @@ impl SpeakerTracker {
     }
 }
 
-/// Smoothly wandering random value in about [-1, 1] (low-passed noise),
-/// used for natural irregularity.
-struct SmoothNoise {
-    state: u32,
-    target: f32,
-    value: f32,
-    countdown: u32,
-    period: u32,
-    smooth: f32,
-}
-
-impl SmoothNoise {
-    fn new(sample_rate: f32, rate_hz: f32, seed: u32) -> Self {
-        let period = (sample_rate / rate_hz).max(1.0) as u32;
-        Self {
-            state: 0x9E37_79B9 ^ seed.wrapping_mul(0x85EB_CA6B),
-            target: 0.0,
-            value: 0.0,
-            countdown: 0,
-            period,
-            smooth: 1.0 / period as f32 * 2.0,
-        }
-    }
-
-    #[inline]
-    fn next(&mut self) -> f32 {
-        if self.countdown == 0 {
-            self.state ^= self.state << 13;
-            self.state ^= self.state >> 17;
-            self.state ^= self.state << 5;
-            self.target = (self.state >> 8) as f32 / (1u32 << 23) as f32 - 1.0;
-            self.countdown = self.period;
-        }
-        self.countdown -= 1;
-        self.value += (self.target - self.value) * self.smooth;
-        self.value
-    }
-}
-
-/// Feedback comb filter, gives the robot its metallic ring.
-struct Comb {
-    buf: Vec<f32>,
-    pos: usize,
-    feedback: f32,
-}
-
-impl Comb {
-    fn new(sample_rate: f32, delay_secs: f32, feedback: f32) -> Self {
-        Self {
-            buf: vec![0.0; ((sample_rate * delay_secs) as usize).max(1)],
-            pos: 0,
-            feedback,
-        }
-    }
-
-    #[inline]
-    fn tick(&mut self, x: f32) -> f32 {
-        let delayed = self.buf[self.pos];
-        let y = x + delayed * self.feedback;
-        self.buf[self.pos] = y;
-        self.pos = (self.pos + 1) % self.buf.len();
-        y * (1.0 - self.feedback)
-    }
-}
-
-/// Feedback echo with a darkening filter in the loop.
-struct Echo {
-    buf: Vec<f32>,
-    pos: usize,
-    feedback: f32,
-    mix: f32,
-    damp: f32,
-    lp: f32,
-}
-
-impl Echo {
-    fn new(sample_rate: f32, delay_secs: f32, feedback: f32, mix: f32) -> Self {
-        Self {
-            buf: vec![0.0; ((sample_rate * delay_secs) as usize).max(1)],
-            pos: 0,
-            feedback,
-            mix,
-            damp: 0.35,
-            lp: 0.0,
-        }
-    }
-
-    #[inline]
-    fn tick(&mut self, x: f32) -> f32 {
-        let delayed = self.buf[self.pos];
-        self.lp += (delayed - self.lp) * (1.0 - self.damp);
-        self.buf[self.pos] = x + self.lp * self.feedback;
-        self.pos = (self.pos + 1) % self.buf.len();
-        x * (1.0 - self.mix * 0.5) + delayed * self.mix
-    }
-}
-
-/// RBJ cookbook biquad (transposed direct form II).
-#[derive(Clone)]
-struct Biquad {
-    b0: f32,
-    b1: f32,
-    b2: f32,
-    a1: f32,
-    a2: f32,
-    z1: f32,
-    z2: f32,
-}
-
-impl Biquad {
-    fn from_coeffs(b0: f32, b1: f32, b2: f32, a0: f32, a1: f32, a2: f32) -> Self {
-        Self {
-            b0: b0 / a0,
-            b1: b1 / a0,
-            b2: b2 / a0,
-            a1: a1 / a0,
-            a2: a2 / a0,
-            z1: 0.0,
-            z2: 0.0,
-        }
-    }
-
-    fn omega(sr: f32, freq: f32) -> (f32, f32) {
-        let w = TAU * freq.min(sr * 0.45) / sr;
-        (w.sin(), w.cos())
-    }
-
-    fn low_pass(sr: f32, freq: f32, q: f32) -> Self {
-        let (s, c) = Self::omega(sr, freq);
-        let alpha = s / (2.0 * q);
-        Self::from_coeffs(
-            (1.0 - c) / 2.0,
-            1.0 - c,
-            (1.0 - c) / 2.0,
-            1.0 + alpha,
-            -2.0 * c,
-            1.0 - alpha,
-        )
-    }
-
-    fn high_pass(sr: f32, freq: f32, q: f32) -> Self {
-        let (s, c) = Self::omega(sr, freq);
-        let alpha = s / (2.0 * q);
-        Self::from_coeffs(
-            (1.0 + c) / 2.0,
-            -(1.0 + c),
-            (1.0 + c) / 2.0,
-            1.0 + alpha,
-            -2.0 * c,
-            1.0 - alpha,
-        )
-    }
-
-    fn high_shelf(sr: f32, freq: f32, gain_db: f32) -> Self {
-        let (s, c) = Self::omega(sr, freq);
-        let a = 10f32.powf(gain_db / 40.0);
-        let alpha = s / 2.0 * 2f32.sqrt();
-        let sq = 2.0 * a.sqrt() * alpha;
-        Self::from_coeffs(
-            a * ((a + 1.0) + (a - 1.0) * c + sq),
-            -2.0 * a * ((a - 1.0) + (a + 1.0) * c),
-            a * ((a + 1.0) + (a - 1.0) * c - sq),
-            (a + 1.0) - (a - 1.0) * c + sq,
-            2.0 * ((a - 1.0) - (a + 1.0) * c),
-            (a + 1.0) - (a - 1.0) * c - sq,
-        )
-    }
-
-    fn peaking(sr: f32, freq: f32, q: f32, gain_db: f32) -> Self {
-        let (s, c) = Self::omega(sr, freq);
-        let a = 10f32.powf(gain_db / 40.0);
-        let alpha = s / (2.0 * q);
-        Self::from_coeffs(
-            1.0 + alpha * a,
-            -2.0 * c,
-            1.0 - alpha * a,
-            1.0 + alpha / a,
-            -2.0 * c,
-            1.0 - alpha / a,
-        )
-    }
-
-    fn low_shelf(sr: f32, freq: f32, gain_db: f32) -> Self {
-        let (s, c) = Self::omega(sr, freq);
-        let a = 10f32.powf(gain_db / 40.0);
-        let alpha = s / 2.0 * 2f32.sqrt();
-        let sq = 2.0 * a.sqrt() * alpha;
-        Self::from_coeffs(
-            a * ((a + 1.0) - (a - 1.0) * c + sq),
-            2.0 * a * ((a - 1.0) - (a + 1.0) * c),
-            a * ((a + 1.0) - (a - 1.0) * c - sq),
-            (a + 1.0) + (a - 1.0) * c + sq,
-            -2.0 * ((a - 1.0) + (a + 1.0) * c),
-            (a + 1.0) + (a - 1.0) * c - sq,
-        )
-    }
-
-    #[inline]
-    fn tick(&mut self, x: f32) -> f32 {
-        let y = self.b0 * x + self.z1;
-        self.z1 = self.b1 * x - self.a1 * y + self.z2;
-        self.z2 = self.b2 * x - self.a2 * y;
-        y
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::f32::consts::TAU;
 
     const SR: u32 = 48_000;
 

@@ -1,3 +1,4 @@
+use super::config::{choose_config, AudioPrefs, ChosenConfig, StreamHealth};
 use anyhow::{Context, Result};
 use cpal::{
     traits::{DeviceTrait, StreamTrait},
@@ -22,6 +23,7 @@ pub struct OutputSession {
     pub stream: Stream,
     pub sample_rate: u32,
     pub channels: u16,
+    pub notes: Vec<String>,
 }
 
 /// Reads the device's preferred configuration without starting a stream, so
@@ -33,43 +35,98 @@ pub fn output_config(device: &Device) -> Result<(StreamConfig, SampleFormat)> {
     Ok((supported.clone().into(), supported.sample_format()))
 }
 
-/// Starts playback of mono samples from `source`, duplicated to every output
-/// channel. Missing samples are played as silence.
+/// Resolves the config [`start_output_with`] will open for `prefs`.
+pub fn choose_output_config(
+    device: &Device,
+    prefs: &AudioPrefs,
+    what: &str,
+) -> Result<ChosenConfig> {
+    let default = device
+        .default_output_config()
+        .with_context(|| format!("Failed to read the {what} configuration"))?;
+    let supported: Vec<_> = device
+        .supported_output_configs()
+        .map(|c| c.collect())
+        .unwrap_or_default();
+    Ok(choose_config(default, &supported, prefs, what))
+}
+
+/// Starts playback of mono samples from `source` with the device's
+/// default format.
 pub fn start_output(
     device: &Device,
     source: HeapCons<f32>,
     counters: Arc<OutputCounters>,
 ) -> Result<OutputSession> {
-    let (config, format) = output_config(device)?;
+    let chosen = choose_output_config(device, &AudioPrefs::default(), "output")?;
+    start_output_with(
+        device,
+        &chosen,
+        20.0,
+        source,
+        counters,
+        Arc::new(StreamHealth::default()),
+    )
+}
 
-    let stream = match format {
-        SampleFormat::F32 => build_output::<f32>(device, &config, source, counters)?,
-        SampleFormat::I16 => build_output::<i16>(device, &config, source, counters)?,
-        SampleFormat::U16 => build_output::<u16>(device, &config, source, counters)?,
-        SampleFormat::I32 => build_output::<i32>(device, &config, source, counters)?,
+/// Starts playback of mono samples from `source`, duplicated to every
+/// output channel, after `prefill_ms` of audio has queued up.
+pub fn start_output_with(
+    device: &Device,
+    chosen: &ChosenConfig,
+    prefill_ms: f32,
+    source: HeapCons<f32>,
+    counters: Arc<OutputCounters>,
+    health: Arc<StreamHealth>,
+) -> Result<OutputSession> {
+    let config = chosen.config.clone();
+    let ctx = OutputCtx {
+        source,
+        counters,
+        health,
+        prefill_ms,
+    };
+    let stream = match chosen.format {
+        SampleFormat::F32 => build_output::<f32>(device, &config, ctx)?,
+        SampleFormat::I16 => build_output::<i16>(device, &config, ctx)?,
+        SampleFormat::U16 => build_output::<u16>(device, &config, ctx)?,
+        SampleFormat::I32 => build_output::<i32>(device, &config, ctx)?,
         other => anyhow::bail!("Unsupported output sample format: {other:?}"),
     };
 
-    stream.play().context("Failed to start output stream")?;
+    stream.play().context("Failed to start the output device")?;
 
     Ok(OutputSession {
         stream,
         sample_rate: config.sample_rate.0,
         channels: config.channels,
+        notes: chosen.notes.clone(),
     })
 }
 
-fn build_output<T>(
-    device: &Device,
-    config: &StreamConfig,
-    mut source: HeapCons<f32>,
+struct OutputCtx {
+    source: HeapCons<f32>,
     counters: Arc<OutputCounters>,
-) -> Result<Stream>
+    health: Arc<StreamHealth>,
+    prefill_ms: f32,
+}
+
+fn build_output<T>(device: &Device, config: &StreamConfig, ctx: OutputCtx) -> Result<Stream>
 where
     T: SizedSample + FromSample<f32>,
 {
     let channels = config.channels as usize;
-    let mut gate = PlaybackGate::new(config.sample_rate.0);
+    let OutputCtx {
+        mut source,
+        counters,
+        health,
+        prefill_ms,
+    } = ctx;
+    let rate = config.sample_rate.0 as usize;
+    let mut gate = PlaybackGate::with_prefill(
+        ((rate as f32 * prefill_ms / 1000.0) as usize).max(1),
+        (rate * 3) / 1000,
+    );
     Ok(device.build_output_stream(
         config,
         move |data: &mut [T], _| {
@@ -84,7 +141,7 @@ where
                 .buffered
                 .store(source.occupied_len() as u64, Ordering::Relaxed);
         },
-        |err| tracing::error!("audio output stream error: {err}"),
+        move |err| health.report("Output device", &err),
         None,
     )?)
 }
@@ -106,14 +163,6 @@ pub(crate) struct PlaybackGate {
 }
 
 impl PlaybackGate {
-    /// Prefill of 20 ms at `sample_rate`.
-    pub(crate) fn new(sample_rate: u32) -> Self {
-        Self::with_prefill(
-            (sample_rate as usize * 20) / 1000,
-            (sample_rate as usize * 3) / 1000,
-        )
-    }
-
     pub(crate) fn with_prefill(prefill: usize, fade_len: usize) -> Self {
         Self {
             prefill: prefill.max(1),

@@ -4,8 +4,12 @@
 //! both drive the audio graph through [`engine::Engine`].
 
 pub mod audio;
+pub mod chain;
+pub mod dsp;
 pub mod engine;
+pub mod presets;
 pub mod preview;
+pub mod settings;
 pub mod virtual_mic;
 pub mod voice;
 

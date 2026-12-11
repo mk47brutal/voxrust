@@ -3,129 +3,171 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>VoxRust — Voice workspace</title>
-  <meta name="description" content="A focused control surface for local real-time voice processing.">
+  <title>VoxRust</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <div class="app-shell">
-    <aside class="sidebar" aria-label="Primary navigation">
-      <div class="brand"><span class="brand-mark" aria-hidden="true">V</span><span>VoxRust</span></div>
-      <nav class="nav">
-        <a class="nav-item active" href="#overview">Overview</a>
-        <a class="nav-item" href="#audio">Audio</a>
-        <a class="nav-item" href="#voices">Voices</a>
-        <a class="nav-item" href="#models">Models</a>
-        <a class="nav-item" href="#session">Session</a>
-      </nav>
-      <div class="sidebar-footer"><span class="status-dot" aria-hidden="true"></span><span>Local processing</span></div>
-    </aside>
-    <main class="main">
-      <header class="topbar">
-        <div><p class="eyebrow">Workspace</p><h1>Overview</h1></div>
-        <button class="button button-primary" id="startButton" type="button">Start session</button>
-      </header>
-      <section class="content" id="overview">
-        <div class="intro"><h2>Voice processing</h2><p>Pick a microphone, an output and a local model, then start a session. Audio stays on this machine.</p></div>
-        <section class="panel mic-panel" id="mic">
-          <div class="mic-row">
-            <div class="mic-text">
-              <p class="eyebrow">Virtual microphone</p>
-              <h3 id="micTitle">VoxRust Mic</h3>
-              <p class="hint" id="micMessage">Checking…</p>
-            </div>
-            <div class="mic-actions">
-              <span class="status" id="micStatus">—</span>
-              <button class="button button-primary" id="micSetup" type="button" hidden>Set up VoxRust Mic</button>
-            </div>
-          </div>
-          <p class="hint mic-credit">VoxRust Mic is built on <a href="#" id="cableLink">VB-CABLE</a> by VB-Audio (donationware). If you find it useful, please support VB-Audio.</p>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">VoxRust</div>
+    <nav class="views" aria-label="Views">
+      <button class="view-tab active" data-view="studio" type="button">Studio</button>
+      <button class="view-tab" data-view="settings" type="button">Settings</button>
+    </nav>
+    <div class="sidebar-head">
+      <h2>Presets</h2>
+      <button class="icon-btn" id="presetMenuBtn" type="button" aria-haspopup="menu" aria-label="Preset actions" title="Import, export, folder">⋯</button>
+      <div class="menu" id="presetMenu" role="menu" hidden>
+        <button role="menuitem" type="button" data-act="import">Import presets…</button>
+        <button role="menuitem" type="button" data-act="export">Export custom presets…</button>
+        <button role="menuitem" type="button" data-act="folder">Open preset folder</button>
+      </div>
+    </div>
+    <ul class="preset-list" id="presetList" role="listbox" aria-label="Presets"></ul>
+  </aside>
+
+  <main class="main">
+    <!-- Top bar: is it on, what preset, is it reaching other apps -->
+    <header class="topbar">
+      <button class="power" id="powerBtn" type="button" aria-pressed="false">
+        <span class="tally" aria-hidden="true"></span><span id="powerLabel">Start processing</span>
+      </button>
+      <button class="toggle-btn" id="bypassBtn" type="button" aria-pressed="false" title="Send your unprocessed voice">Bypass</button>
+      <div class="preset-title">
+        <span id="presetName">Normal</span><span class="dirty" id="dirtyMark" hidden title="Unsaved changes">Edited</span>
+      </div>
+      <div class="topbar-actions">
+        <button class="btn" id="resetBtn" type="button" disabled>Reset</button>
+        <button class="btn" id="saveBtn" type="button" disabled>Save</button>
+        <button class="btn" id="saveAsBtn" type="button">Save as…</button>
+      </div>
+    </header>
+    <div class="banner" id="banner" role="status" hidden></div>
+
+    <section class="view" id="studioView">
+      <div class="io">
+        <section class="io-strip" aria-labelledby="inputHead">
+          <h3 id="inputHead">Input</h3>
+          <select id="inputDevice" aria-label="Microphone"></select>
+          <div class="meter" aria-label="Input level"><div class="meter-fill" id="inMeter"></div><span class="clip" id="inClip" title="Microphone is clipping">Clip</span></div>
+          <label class="slider-row"><span>Gain</span><input type="range" id="inputGain" min="-24" max="24" step="0.5"><output id="inputGainOut"></output></label>
         </section>
-        <div class="section-grid">
-          <section class="panel" id="audio">
-            <div class="panel-header">
-              <div><p class="eyebrow">Routing</p><h3>Audio devices</h3></div>
-              <button class="button button-secondary button-small" id="refreshDevices" type="button">Refresh</button>
-            </div>
-            <div class="field">
-              <label for="inputDevice">Input device</label>
-              <select id="inputDevice"><option value="">System default</option></select>
-            </div>
-            <div class="field field-tight">
-              <label for="outputDevice">Output device</label>
-              <select id="outputDevice"><option value="">System default</option></select>
-              <p class="hint">Choose <strong>VoxRust Mic</strong> to send your converted voice to Discord, OBS and games. Pick your speakers only to hear yourself.</p>
-            </div>
-            <div class="metric-row">
-              <div><span class="metric-label">Input rate</span><strong id="inputRate">—</strong></div>
-              <div><span class="metric-label">Output rate</span><strong id="outputRate">—</strong></div>
-              <div><span class="metric-label">Block</span><strong>480 samples</strong></div>
-            </div>
-          </section>
-          <section class="panel" id="models">
-            <div class="panel-header">
-              <div><p class="eyebrow">Conversion</p><h3>Voice model</h3></div>
-              <span class="badge badge-muted" id="modelBadge">Passthrough</span>
-            </div>
-            <div class="field">
-              <label for="modelSelect">Model</label>
-              <div class="inline">
-                <select id="modelSelect"><option value="">Passthrough (no conversion)</option></select>
-                <button class="button button-secondary" id="browseModel" type="button">Browse…</button>
-              </div>
-              <p class="hint" id="modelsHint">Put .onnx files in your models folder or browse to one.</p>
-            </div>
-            <div class="field-grid" id="modelSettings">
-              <div><label for="modelRate">Model input rate (Hz)</label><input id="modelRate" type="number" min="8000" max="96000" step="100" value="16000"></div>
-              <div><label for="modelOutRate">Model output rate (Hz)</label><input id="modelOutRate" type="number" min="8000" max="96000" step="100" value="16000"></div>
-              <div><label for="chunkMs">Chunk (ms)</label><input id="chunkMs" type="number" min="5" max="500" step="5" value="20"></div>
-            </div>
-          </section>
+        <section class="io-strip" aria-labelledby="outputHead">
+          <h3 id="outputHead">Output</h3>
+          <select id="outputDevice" aria-label="Output device"></select>
+          <div class="meter" aria-label="Output level"><div class="meter-fill" id="outMeter"></div><span class="clip" id="outClip" title="Output hit the limiter">Clip</span></div>
+          <label class="slider-row"><span>Volume</span><input type="range" id="outputGain" min="-24" max="24" step="0.5"><output id="outputGainOut"></output></label>
+          <div class="io-foot">
+            <label class="check" id="monitorWrap"><input type="checkbox" id="monitorToggle"> Hear myself</label>
+            <span class="mic-state" id="micState"></span>
+          </div>
+        </section>
+      </div>
+
+      <section class="block" aria-labelledby="voiceHead">
+        <div class="block-head">
+          <h3 id="voiceHead">Voice</h3>
+          <button class="btn btn-quiet" id="previewBtn" type="button">Preview 3 s</button>
+          <span class="hint" id="previewStatus"></span>
         </div>
-        <section class="panel voices-panel" id="voices">
-          <div class="panel-header">
-            <div><p class="eyebrow">Voice changer</p><h3>Voices</h3></div>
-            <span class="badge badge-muted" id="voiceBadge">Natural</span>
-          </div>
-          <div class="voice-grid" id="voiceGrid" role="radiogroup" aria-label="Voice"></div>
-          <div class="pitch-row">
-            <label for="pitch">Pitch</label>
-            <input id="pitch" type="range" min="-12" max="12" step="0.5" value="0">
-            <output id="pitchValue" for="pitch">0 st</output>
-            <button class="button button-secondary button-small" id="pitchReset" type="button">Reset</button>
-          </div>
-          <div class="pitch-row slider-row">
-            <label for="formant">Formant</label>
-            <input id="formant" type="range" min="-6" max="6" step="0.25" value="0">
-            <output id="formantValue" for="formant">0 st</output>
-            <button class="button button-secondary button-small" id="formantReset" type="button">Reset</button>
-          </div>
-          <div class="preview-row">
-            <button class="button button-secondary" id="previewButton" type="button">Preview voice</button>
-            <span class="preview-meter" aria-hidden="true"><span id="previewProgress"></span></span>
-            <span class="hint preview-status" id="previewStatus">Records 3 seconds, then plays them back with this voice on your speakers.</span>
-          </div>
-          <p class="hint pitch-hint">Voices switch instantly while a session runs. Person voices (Girl, Woman, Boy, Child, Old Woman, Old Man) listen to your voice for a few seconds and adapt to it, so they work for anyone. <strong>Formant</strong> changes how big the speaker sounds: raise it for smaller or younger, lower it for bigger or older.</p>
-        </section>
-        <section class="panel session-panel" id="session">
-          <div class="panel-header"><div><p class="eyebrow">Session</p><h3 id="sessionTitle">Not running</h3></div><span class="status" id="sessionStatus">Idle</span></div>
-          <div class="session-line">
-            <span class="metric-label meter-label">Input level</span>
-            <span class="line-track"><span class="line-progress" id="level"></span></span>
-            <span class="latency" id="latency">— ms</span>
-          </div>
-          <div class="metric-row metric-row-4">
-            <div><span class="metric-label">Inference</span><strong id="inference">—</strong></div>
-            <div><span class="metric-label">Buffered</span><strong id="buffered">—</strong></div>
-            <div><span class="metric-label">Dropped</span><strong id="dropped">—</strong></div>
-            <div><span class="metric-label">Underruns</span><strong id="underruns">—</strong></div>
-          </div>
-          <div class="session-actions"><p id="sessionMessage">Start a session to begin processing audio.</p><button class="button button-secondary" id="stopButton" type="button" disabled>Stop</button></div>
-        </section>
-        <section class="privacy-note"><strong>Local by default.</strong><span>Microphone audio and voice models stay on your machine. Only use voices you have permission to use.</span></section>
+        <div class="chips" id="voiceChips" role="radiogroup" aria-label="Voice character"></div>
+        <div class="sliders">
+          <label class="slider-row"><span>Pitch</span><input type="range" id="pitch" min="-12" max="12" step="0.5"><output id="pitchOut"></output></label>
+          <label class="slider-row"><span>Formant</span><input type="range" id="formant" min="-6" max="6" step="0.25"><output id="formantOut"></output></label>
+          <label class="slider-row"><span>Mix</span><input type="range" id="mix" min="0" max="1" step="0.01"><output id="mixOut"></output></label>
+        </div>
       </section>
-    </main>
-  </div>
-  <script type="module" src="app.js"></script>
+
+      <section class="block" aria-labelledby="fxHead">
+        <div class="block-head"><h3 id="fxHead">Effects</h3><span class="hint">Applied top to bottom</span></div>
+        <ul class="rows" id="effectRows"></ul>
+      </section>
+
+      <section class="block" aria-labelledby="dynHead">
+        <div class="block-head"><h3 id="dynHead">Cleanup and tone</h3></div>
+        <ul class="rows" id="dynamicsRows"></ul>
+      </section>
+
+      <footer class="statusline" id="statusLine">Stopped</footer>
+    </section>
+
+    <section class="view" id="settingsView" hidden>
+      <form class="settings" id="settingsForm" onsubmit="return false">
+        <section class="set-group">
+          <h3>Audio</h3>
+          <label class="field"><span>Microphone</span><select id="setInput"></select></label>
+          <label class="field"><span>Output (send voice to)</span><select id="setOutput"></select><small>Choose VoxRust Mic so Discord and games hear your voice.</small></label>
+          <label class="field"><span>Monitor (hear yourself)</span><select id="setMonitor"></select><small>Headphones are best: speakers feed back into the mic.</small></label>
+          <label class="field"><span>Sample rate</span><select id="setRate">
+            <option value="">Device default</option><option>44100</option><option>48000</option><option>96000</option></select></label>
+          <label class="field"><span>Buffer size</span><select id="setBuffer">
+            <option value="">Device default</option><option>128</option><option>256</option><option>512</option><option>1024</option></select></label>
+          <label class="field"><span>Latency mode</span><select id="setLatency">
+            <option value="low">Low: smallest delay</option><option value="balanced">Balanced</option><option value="safe">Safe: fewest glitches</option></select></label>
+          <p class="hint" id="audioNotes"></p>
+        </section>
+
+        <section class="set-group">
+          <h3>Virtual microphone</h3>
+          <p class="hint" id="micDetail">Checking…</p>
+          <div class="field-row">
+            <button class="btn" id="micSetupBtn" type="button" hidden>Set up VoxRust Mic</button>
+            <button class="btn btn-quiet" id="cableLink" type="button">About VB-CABLE</button>
+          </div>
+        </section>
+
+        <section class="set-group">
+          <h3>Hotkeys</h3>
+          <label class="check"><input type="checkbox" id="setHotkeysOn"> Enable global hotkeys (work while gaming)</label>
+          <table class="hotkeys" aria-label="Hotkeys">
+            <thead><tr><th>Action</th><th>Key</th><th></th></tr></thead>
+            <tbody id="hotkeyRows"></tbody>
+          </table>
+          <button class="btn btn-quiet" id="addHotkey" type="button">Add hotkey</button>
+          <label class="check"><input type="checkbox" id="setPtt"> Push-to-talk: stay silent unless the push-to-talk key is held</label>
+        </section>
+
+        <section class="set-group">
+          <h3>Application</h3>
+          <label class="check"><input type="checkbox" id="setAutostart"> Start with Windows (opens in the tray)</label>
+          <label class="check"><input type="checkbox" id="setTray"> Closing the window keeps VoxRust running in the tray</label>
+          <label class="check"><input type="checkbox" id="setAutoProcess"> Start processing when VoxRust opens</label>
+          <label class="check"><input type="checkbox" id="setRememberPreset"> Remember last preset</label>
+          <label class="check"><input type="checkbox" id="setRememberDevices"> Remember devices</label>
+        </section>
+
+        <section class="set-group">
+          <h3>Presets</h3>
+          <div class="field"><span>Preset folder</span><code id="presetDir"></code></div>
+          <div class="field-row">
+            <button class="btn" id="changePresetDir" type="button">Change folder…</button>
+            <button class="btn btn-quiet" id="importBtn2" type="button">Import…</button>
+            <button class="btn btn-quiet" id="exportBtn2" type="button">Export…</button>
+          </div>
+        </section>
+
+        <section class="set-group">
+          <h3>Voice model (advanced)</h3>
+          <label class="field"><span>ONNX model</span><select id="modelSelect"><option value="">None: built-in processing only</option></select></label>
+          <div class="field-row"><button class="btn btn-quiet" id="browseModel" type="button">Browse…</button></div>
+          <small class="hint">Takes effect next time processing starts.</small>
+        </section>
+
+        <div class="settings-actions">
+          <span class="hint" id="settingsMsg" role="status"></span>
+          <button class="btn btn-primary" id="saveSettings" type="button">Save settings</button>
+        </div>
+      </form>
+    </section>
+  </main>
+</div>
+
+<dialog id="nameDialog">
+  <form method="dialog">
+    <label class="field"><span id="nameDialogLabel">Preset name</span><input id="nameInput" maxlength="60" required></label>
+    <div class="dialog-actions"><button class="btn" type="button" id="nameCancel">Cancel</button><button class="btn btn-primary" id="nameOk" value="ok">Save</button></div>
+  </form>
+</dialog>
+<script type="module" src="app.js"></script>
 </body>
 </html>
