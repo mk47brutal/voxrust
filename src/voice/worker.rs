@@ -81,9 +81,18 @@ impl WorkerCounters {
 
     fn record(&self, m: crate::chain::Meters) {
         let max = |a: &AtomicU32, v: f32| {
-            let _ = a.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| {
-                (v > f32::from_bits(old)).then_some(v.to_bits())
-            });
+            let mut old = a.load(Ordering::Relaxed);
+            while v > f32::from_bits(old) {
+                match a.compare_exchange_weak(
+                    old,
+                    v.to_bits(),
+                    Ordering::Relaxed,
+                    Ordering::Relaxed,
+                ) {
+                    Ok(_) => break,
+                    Err(cur) => old = cur,
+                }
+            }
         };
         max(&self.input_peak, m.input_peak);
         max(&self.output_peak, m.output_peak);
