@@ -4,6 +4,7 @@
 //! both drive the audio graph through [`engine::Engine`].
 
 pub mod audio;
+pub mod calibrate;
 pub mod chain;
 pub mod dsp;
 pub mod engine;

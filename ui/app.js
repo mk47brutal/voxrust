@@ -384,6 +384,104 @@ async function setupMic() {
   renderDevices();
 }
 
+// ---- Mic test & auto-tune ----
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function countdown(prefix, secs) {
+  for (let i = secs; i >= 1; i--) {
+    $("micTestStatus").textContent = `${prefix} ${i}…`;
+    await wait(1000);
+  }
+}
+
+async function runMicTest() {
+  if (S.status?.running) {
+    $("micTestStatus").textContent = "Stop processing first, then run the test.";
+    return;
+  }
+  const btn = $("micTestBtn");
+  btn.disabled = true;
+  $("micTestResults").hidden = true;
+  const device = S.snapshot.settings.inputDevice || null;
+  const devName =
+    S.snapshot.settings.inputDevice ||
+    S.devices?.inputs?.find((d) => d.default)?.name ||
+    "";
+  try {
+    await countdown("Stay silent —", 3);
+    $("micTestStatus").textContent = "Measuring the room…";
+    const noise = await call("measure_input", { device, seconds: 1.5 });
+
+    await countdown("Now talk normally in", 3);
+    $("micTestStatus").textContent = "Listening — keep talking…";
+    const speech = await call("measure_input", { device, seconds: 3.5 });
+
+    const rec = await call("recommend_audio", {
+      noise,
+      speech,
+      deviceName: devName,
+      latency: S.snapshot.settings.audio.latency,
+    });
+    S.micRec = rec;
+    renderMicTest(rec);
+    $("micTestStatus").textContent = "Done. Review and apply.";
+  } catch (e) {
+    $("micTestStatus").textContent = String(e);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function renderMicTest(rec) {
+  const notes = $("micTestNotes");
+  const warns = $("micTestWarnings");
+  notes.innerHTML = "";
+  warns.innerHTML = "";
+  for (const n of rec.notes) {
+    const li = document.createElement("li");
+    li.textContent = n;
+    notes.appendChild(li);
+  }
+  for (const w of rec.warnings) {
+    const li = document.createElement("li");
+    li.textContent = w;
+    warns.appendChild(li);
+  }
+  $("micTestResults").hidden = false;
+}
+
+async function applyMicTest() {
+  const rec = S.micRec;
+  if (!rec) return;
+  // Input stage lives in the current preset's parameters.
+  S.params.inputGainDb = rec.inputGainDb;
+  S.params.gate.enabled = rec.gateEnabled;
+  if (rec.gateEnabled) S.params.gate.thresholdDb = rec.gateThresholdDb;
+  if (rec.eqEnabled) {
+    S.params.eq.enabled = true;
+    S.params.eq.lowDb = rec.eqLowDb;
+  }
+  S.snapshot.current = await call("set_params", { params: S.params });
+
+  // Sample rate and latency are device-wide settings.
+  const settings = {
+    ...S.snapshot.settings,
+    audio: {
+      ...S.snapshot.settings.audio,
+      sampleRate: rec.sampleRate ?? S.snapshot.settings.audio.sampleRate,
+      latency: rec.latency,
+    },
+  };
+  S.snapshot.settings = await call("update_settings", { settings });
+
+  renderAll();
+  renderSettings();
+  renderDevices();
+  $("micTestStatus").textContent =
+    "Applied to the current preset and your audio settings. Start processing to hear it.";
+  $("micTestResults").hidden = true;
+}
+
 // ---- Engine ----
 const toDb = (peak) => 20 * Math.log10(Math.max(peak, 1e-6));
 // -60 dB .. 0 dB across the meter; -12 dB at 80%, -3 dB at 95%.
@@ -637,6 +735,9 @@ async function init() {
   $("outputDevice").onchange = async (e) => { await saveDevicePatch({ outputDevice: e.target.value || null }); refreshMic(); };
   $("monitorToggle").onchange = (e) => { S.snapshot.settings.monitorEnabled = e.target.checked; call("set_monitor", { on: e.target.checked }); };
   $("micSetupBtn").onclick = setupMic;
+  $("micTestBtn").onclick = runMicTest;
+  $("micTestApply").onclick = applyMicTest;
+  $("micTestRetry").onclick = runMicTest;
   $("cableLink").onclick = () => call("open_cable_homepage");
   $("saveSettings").onclick = saveSettings;
   $("addHotkey").onclick = () => { draftHotkeys.push({ shortcut: "", action: { type: "bypass" } }); renderHotkeys(); };

@@ -107,6 +107,8 @@ fn main() {
             mic::virtual_mic_status,
             mic::diagnose_virtual_mic,
             mic::setup_virtual_mic,
+            commands::measure_input,
+            commands::recommend_audio,
             mic::open_cable_homepage,
         ])
         .run(tauri::generate_context!())
