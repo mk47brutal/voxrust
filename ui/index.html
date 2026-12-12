@@ -108,6 +108,23 @@
         </section>
 
         <section class="set-group">
+          <h3>Test &amp; tune my mic</h3>
+          <p class="hint">Records a couple of seconds of your room and your voice, then sets input level, noise gate and sample rate to match. Stop processing first.</p>
+          <div class="field-row">
+            <button class="btn btn-primary" id="micTestBtn" type="button">Start mic test</button>
+            <span class="hint" id="micTestStatus" role="status"></span>
+          </div>
+          <div id="micTestResults" hidden>
+            <ul class="tune-notes" id="micTestNotes"></ul>
+            <ul class="tune-warnings" id="micTestWarnings"></ul>
+            <div class="field-row">
+              <button class="btn btn-primary" id="micTestApply" type="button">Apply these settings</button>
+              <button class="btn btn-quiet" id="micTestRetry" type="button">Test again</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="set-group">
           <h3>Virtual microphone</h3>
           <p class="hint" id="micDetail">Checking…</p>
           <div class="field-row">

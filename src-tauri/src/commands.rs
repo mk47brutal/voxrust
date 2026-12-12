@@ -8,7 +8,8 @@ use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
 use voxrust::{
-    audio::{self, DeviceInfo},
+    audio::{self, DeviceInfo, LatencyMode},
+    calibrate::{self, PhaseStats, Recommendation},
     chain::ChainParams,
     presets::Preset,
     preview::{self, PreviewPhase, PreviewReport},
@@ -217,6 +218,37 @@ pub fn set_monitor(state: State<'_, AppState>, on: bool) {
     if let Some(e) = lock(&state.engine).as_ref() {
         e.set_monitor(on);
     }
+}
+
+/// Records one phase of the mic test (quiet, or speech) and returns its
+/// measured statistics. Refuses while processing is running, because the
+/// test needs exclusive use of the microphone.
+#[tauri::command(async)]
+pub fn measure_input(
+    state: State<'_, AppState>,
+    device: Option<String>,
+    seconds: f32,
+) -> CmdResult<PhaseStats> {
+    if lock(&state.engine)
+        .as_ref()
+        .map(|e| e.status().running)
+        .unwrap_or(false)
+    {
+        return Err("Stop processing before running the mic test.".to_string());
+    }
+    let secs = seconds.clamp(0.3, 10.0);
+    calibrate::measure(device.as_deref(), secs).map_err(err)
+}
+
+/// Turns two measured phases into recommended settings. Pure; no device use.
+#[tauri::command(async)]
+pub fn recommend_audio(
+    noise: PhaseStats,
+    speech: PhaseStats,
+    device_name: String,
+    latency: LatencyMode,
+) -> Recommendation {
+    calibrate::recommend(&noise, &speech, &device_name, latency)
 }
 
 /// Saves settings and applies them: hotkeys are re-registered, start with

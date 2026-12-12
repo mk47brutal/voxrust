@@ -169,3 +169,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
 .settings-actions { border-top: 1px solid var(--line); margin-top: 8px; }
 .mic-state.warn { color: var(--warn); }
 .mic-state.warn::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--warn); }
+.tune-notes, .tune-warnings { margin: 8px 0 4px; padding-left: 18px; font-size: 12px; }
+.tune-notes li { color: var(--muted); margin: 3px 0; }
+.tune-warnings li { color: var(--warn); margin: 3px 0; }
+#micTestResults { margin-top: 6px; }
