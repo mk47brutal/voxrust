@@ -167,3 +167,5 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.5); }
 .set-group > .btn, .set-group > button { justify-self: start; }
 .settings { padding-bottom: 8px; }
 .settings-actions { border-top: 1px solid var(--line); margin-top: 8px; }
+.mic-state.warn { color: var(--warn); }
+.mic-state.warn::before { content: ""; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--warn); }

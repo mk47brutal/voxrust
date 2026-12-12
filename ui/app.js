@@ -330,25 +330,43 @@ async function saveDevicePatch(patch) {
 }
 
 // ---- Virtual mic ----
+const MIC_STATE_LABEL = {
+  ready: "VoxRust Mic ready",
+  notRenamed: "VoxRust Mic needs renaming",
+  disabled: "VoxRust Mic is disabled",
+  rebootRequired: "Reboot to finish setup",
+  notPresent: "VoxRust Mic not showing up",
+  notInstalled: "VoxRust Mic not installed",
+  unsupported: "Virtual mic: Windows only",
+};
+
 async function refreshMic() {
-  S.mic = await call("virtual_mic_status");
-  S.mic.ready = S.mic.installed && S.mic.named;
+  const [status, dx] = await Promise.all([
+    call("virtual_mic_status"),
+    call("diagnose_virtual_mic"),
+  ]);
+  S.mic = status;
+  S.mic.ready = status.installed && status.named;
+  S.micDx = dx;
   const outName = S.snapshot.settings.outputDevice;
   const sendingToMic = S.mic.feedDevice && outName === S.mic.feedDevice;
+
   const el = $("micState");
   el.className = "mic-state";
-  if (!S.mic.supported) el.textContent = "Virtual mic: Windows only";
-  else if (S.mic.ready && sendingToMic) { el.textContent = "Sending to VoxRust Mic"; el.classList.add("ready"); }
-  else if (S.mic.ready) el.textContent = "VoxRust Mic ready, not selected";
-  else el.textContent = S.mic.installed ? "VoxRust Mic needs setup" : "VoxRust Mic not installed";
+  if (dx.state === "ready" && sendingToMic) {
+    el.textContent = "Sending to VoxRust Mic";
+    el.classList.add("ready");
+  } else {
+    el.textContent = MIC_STATE_LABEL[dx.state] ?? "VoxRust Mic";
+    if (dx.state === "ready") el.classList.add("ready");
+    else if (["disabled", "rebootRequired", "notPresent"].includes(dx.state)) el.classList.add("warn");
+  }
 
-  const d = $("micDetail");
+  // The verdict carries both what's wrong and the exact fix.
+  $("micDetail").textContent = dx.fix ? `${dx.detail} ${dx.fix}` : dx.detail;
   const btn = $("micSetupBtn");
-  btn.hidden = !S.mic.supported || S.mic.ready;
-  if (!S.mic.supported) d.textContent = "The virtual microphone needs Windows.";
-  else if (S.mic.ready) d.textContent = `Ready. In Discord or a game, choose "${S.mic.micDevice}" as the microphone, and keep VoxRust's output set to VoxRust Mic.`;
-  else if (S.mic.installed) { d.textContent = "VB-CABLE is installed but not renamed. Setup asks for administrator permission once."; btn.textContent = "Rename to VoxRust Mic"; }
-  else { d.textContent = "Adds a \"VoxRust Mic\" microphone that other apps can select. Windows will ask for administrator permission and to trust the VB-Audio driver."; btn.textContent = "Set up VoxRust Mic"; }
+  btn.hidden = !dx.canSetup;
+  btn.textContent = dx.state === "notRenamed" ? "Rename to VoxRust Mic" : "Set up VoxRust Mic";
 }
 
 async function setupMic() {

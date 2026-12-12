@@ -98,6 +98,196 @@ pub fn builtin_presets() -> Vec<Preset> {
             p.effects.reverb.size = 0.85;
             p.effects.reverb.mix = 0.35;
         }),
+        // --- Characters -------------------------------------------------
+        builtin("darkLord", "Dark Lord", |p| {
+            p.voice = voice(VoicePreset::Deep);
+            p.voice.pitch_semitones = -3.0;
+            p.voice.formant_semitones = -2.0;
+            p.effects.distortion.enabled = true;
+            p.effects.distortion.drive = 0.2;
+            p.effects.distortion.tone = 0.3;
+            p.effects.distortion.mix = 0.3;
+            p.effects.reverb.enabled = true;
+            p.effects.reverb.size = 0.5;
+            p.effects.reverb.damping = 0.5;
+            p.effects.reverb.mix = 0.18;
+            p.eq.enabled = true;
+            p.eq.low_db = 4.0;
+            p.eq.mid_db = -2.0;
+            p.compressor.enabled = true;
+        }),
+        builtin("cyborg", "Cyborg", |p| {
+            p.effects.robot.enabled = true;
+            p.effects.robot.frequency_hz = 70.0;
+            p.effects.robot.metallic = 0.6;
+            p.effects.vocoder.enabled = true;
+            p.effects.vocoder.carrier_hz = 120.0;
+            p.effects.vocoder.mix = 0.35;
+            p.eq.enabled = true;
+            p.eq.high_db = 2.0;
+        }),
+        builtin("droid", "Droid", |p| {
+            p.voice.pitch_semitones = 5.0;
+            p.voice.formant_semitones = 3.0;
+            p.effects.robot.enabled = true;
+            p.effects.robot.frequency_hz = 140.0;
+            p.effects.robot.metallic = 0.7;
+            p.effects.radio.enabled = true;
+            p.effects.radio.drive = 0.3;
+        }),
+        builtin("astronaut", "Astronaut", |p| {
+            p.effects.radio.enabled = true;
+            p.effects.radio.drive = 0.4;
+            p.effects.reverb.enabled = true;
+            p.effects.reverb.size = 0.3;
+            p.effects.reverb.damping = 0.6;
+            p.effects.reverb.mix = 0.2;
+            p.gate.enabled = true;
+            p.eq.enabled = true;
+            p.eq.mid_db = 2.0;
+        }),
+        builtin("goblin", "Goblin", |p| {
+            p.voice.pitch_semitones = 2.0;
+            p.voice.formant_semitones = 3.0;
+            p.effects.distortion.enabled = true;
+            p.effects.distortion.drive = 0.25;
+            p.effects.distortion.tone = 0.6;
+            p.effects.distortion.mix = 0.4;
+            p.eq.enabled = true;
+            p.eq.mid_db = 3.0;
+        }),
+        builtin("ogre", "Ogre", |p| {
+            p.voice = voice(VoicePreset::Deep);
+            p.voice.pitch_semitones = -2.0;
+            p.voice.formant_semitones = -4.0;
+            p.effects.distortion.enabled = true;
+            p.effects.distortion.drive = 0.2;
+            p.effects.distortion.tone = 0.25;
+            p.effects.distortion.mix = 0.3;
+            p.eq.enabled = true;
+            p.eq.low_db = 5.0;
+        }),
+        builtin("demon", "Demon", |p| {
+            p.voice = voice(VoicePreset::Monster);
+            p.voice.pitch_semitones = -2.0;
+            p.effects.chorus.enabled = true;
+            p.effects.chorus.rate_hz = 0.3;
+            p.effects.chorus.depth = 0.7;
+            p.effects.chorus.mix = 0.5;
+            p.effects.distortion.enabled = true;
+            p.effects.distortion.drive = 0.3;
+            p.effects.distortion.mix = 0.3;
+            p.effects.reverb.enabled = true;
+            p.effects.reverb.size = 0.7;
+            p.effects.reverb.mix = 0.25;
+        }),
+        builtin("vampire", "Vampire", |p| {
+            p.voice = voice(VoicePreset::Deep);
+            p.voice.formant_semitones = -1.0;
+            p.effects.reverb.enabled = true;
+            p.effects.reverb.size = 0.45;
+            p.effects.reverb.mix = 0.15;
+            p.eq.enabled = true;
+            p.eq.low_db = 2.0;
+            p.eq.high_db = 1.0;
+            p.compressor.enabled = true;
+        }),
+        builtin("pixie", "Pixie", |p| {
+            p.voice = voice(VoicePreset::Chipmunk);
+            p.voice.pitch_semitones = 3.0;
+            p.voice.formant_semitones = 4.0;
+            p.effects.chorus.enabled = true;
+            p.effects.chorus.rate_hz = 1.2;
+            p.effects.chorus.depth = 0.6;
+            p.effects.chorus.mix = 0.5;
+            p.effects.reverb.enabled = true;
+            p.effects.reverb.size = 0.4;
+            p.effects.reverb.mix = 0.2;
+            p.eq.enabled = true;
+            p.eq.high_db = 4.0;
+        }),
+        builtin("angel", "Angel", |p| {
+            p.voice.pitch_semitones = 2.0;
+            p.voice.formant_semitones = 2.0;
+            p.effects.chorus.enabled = true;
+            p.effects.chorus.rate_hz = 0.5;
+            p.effects.chorus.depth = 0.6;
+            p.effects.chorus.mix = 0.6;
+            p.effects.reverb.enabled = true;
+            p.effects.reverb.size = 0.9;
+            p.effects.reverb.damping = 0.3;
+            p.effects.reverb.mix = 0.35;
+            p.eq.enabled = true;
+            p.eq.high_db = 3.0;
+        }),
+        // --- Rooms & spaces ---------------------------------------------
+        builtin("bathroom", "Bathroom", |p| {
+            p.effects.reverb.enabled = true;
+            p.effects.reverb.size = 0.3;
+            p.effects.reverb.damping = 0.15;
+            p.effects.reverb.mix = 0.3;
+            p.eq.enabled = true;
+            p.eq.high_db = 3.0;
+        }),
+        builtin("hangar", "Hangar", |p| {
+            p.effects.echo.enabled = true;
+            p.effects.echo.time_ms = 220.0;
+            p.effects.echo.feedback = 0.4;
+            p.effects.echo.mix = 0.25;
+            p.effects.reverb.enabled = true;
+            p.effects.reverb.size = 0.9;
+            p.effects.reverb.damping = 0.25;
+            p.effects.reverb.mix = 0.33;
+            p.eq.enabled = true;
+            p.eq.high_db = 2.0;
+        }),
+        builtin("concertHall", "Concert Hall", |p| {
+            p.effects.reverb.enabled = true;
+            p.effects.reverb.size = 0.9;
+            p.effects.reverb.damping = 0.4;
+            p.effects.reverb.mix = 0.28;
+            p.eq.enabled = true;
+            p.eq.low_db = 1.0;
+            p.eq.high_db = 2.0;
+        }),
+        builtin("stadium", "Stadium", |p| {
+            p.effects.echo.enabled = true;
+            p.effects.echo.time_ms = 350.0;
+            p.effects.echo.feedback = 0.5;
+            p.effects.echo.mix = 0.3;
+            p.effects.reverb.enabled = true;
+            p.effects.reverb.size = 0.95;
+            p.effects.reverb.damping = 0.2;
+            p.effects.reverb.mix = 0.3;
+            p.compressor.enabled = true;
+            p.eq.enabled = true;
+            p.eq.mid_db = 2.0;
+        }),
+        // --- Broadcast & devices ----------------------------------------
+        builtin("telephone", "Telephone", |p| {
+            p.effects.megaphone.enabled = true;
+            p.effects.megaphone.drive = 0.35;
+            p.gate.enabled = true;
+            p.eq.enabled = true;
+            p.eq.low_db = -8.0;
+            p.eq.mid_db = 4.0;
+            p.eq.high_db = -6.0;
+        }),
+        builtin("announcer", "Announcer", |p| {
+            p.voice = voice(VoicePreset::Deep);
+            p.voice.pitch_semitones = -1.0;
+            p.compressor.enabled = true;
+            p.compressor.threshold_db = -22.0;
+            p.compressor.ratio = 4.0;
+            p.compressor.makeup_db = 5.0;
+            p.effects.reverb.enabled = true;
+            p.effects.reverb.size = 0.35;
+            p.effects.reverb.mix = 0.1;
+            p.eq.enabled = true;
+            p.eq.low_db = 3.0;
+            p.eq.mid_db = 1.0;
+            p.eq.high_db = 2.0;
+        }),
         builtin("streamer", "Clean Streamer", |p| {
             p.gate.enabled = true;
             p.gate.threshold_db = -45.0;
